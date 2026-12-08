@@ -154,6 +154,7 @@ describe('Telegram conversation and issue orchestration', () => {
     assert.ok(createdIssue);
     assert.deepEqual((createdIssue as Record<string, unknown>).labels, ['telegram', 'bug']);
     assert.match(String((createdIssue as Record<string, unknown>).body), /Filed from Telegram chat `-30`/);
+    assert.match(String((createdIssue as Record<string, unknown>).body), /Mega Cruise helper/);
   });
 
   test('anchors a reply while retaining recent context and reports the source truthfully', async () => {

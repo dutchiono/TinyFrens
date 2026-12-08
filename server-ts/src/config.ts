@@ -262,7 +262,7 @@ export const ConfigSchema = z.object({
 
   // GitHub
   GITHUB_TOKEN: z.string().optional(),
-  GITHUB_REPO: z.string().default('dutchiono/TinyFrens'),
+  GITHUB_REPO: z.string().default('straubmike/mega-cruise'),
   GITHUB_APP_ID: z.string().optional(),
   GITHUB_APP_PRIVATE_KEY_PATH: z.string().optional(),
   GITHUB_APP_INSTALLATION_ID: z.string().optional(),
