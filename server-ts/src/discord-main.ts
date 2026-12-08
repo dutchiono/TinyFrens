@@ -120,7 +120,7 @@ async function main(): Promise<void> {
     if (helpTopic) {
       answer = telegramHelpText(helpTopic).replace(/<[^>]+>/g, '');
     } else if (briefing) {
-      const [owner, repo] = parseRepo(config.GITHUB_REPO || 'dutchiono/TinyFrens');
+      const [owner, repo] = parseRepo(config.GITHUB_REPO || 'straubmike/mega-cruise');
       const progress = await fetchGithubProgress(owner, repo, await context.githubAuth.token(owner, repo), fetch, context.now);
       answer = renderTelegramUpdateBriefing(progress, briefing.target, repo, briefing.hours, Math.floor(context.now()));
     } else {

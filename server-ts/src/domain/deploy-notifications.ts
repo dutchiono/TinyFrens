@@ -40,7 +40,7 @@ async function fetchCommitSummary(
   revision: string,
   fetcher: typeof fetch
 ): Promise<CommitSummary | null> {
-  const [owner, repo] = (context.config.GITHUB_REPO || 'dutchiono/TinyFrens').split('/', 2);
+  const [owner, repo] = (context.config.GITHUB_REPO || 'straubmike/mega-cruise').split('/', 2);
   if (!owner || !repo) return null;
   let token = context.config.GITHUB_TOKEN;
   if (!token) {

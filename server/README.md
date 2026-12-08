@@ -75,7 +75,7 @@ Required: GitHub App or token credentials with Issues write access for
 (1–200, default 25).
 
 A GitHub App installation (e.g. TinyFrensAdmin) is preferred over a personal token.
-Install it on TinyFrens with **Issues: read and write**, set `GITHUB_REPO`,
+Install it on `straubmike/mega-cruise` with **Issues: read and write**, set `GITHUB_REPO`,
 `GITHUB_APP_ID` (the Client ID is also accepted) and `GITHUB_APP_PRIVATE_KEY_PATH`,
 and keep the PEM in an ignored `.secrets/` directory with owner-only permissions.
 `GITHUB_APP_INSTALLATION_ID` is optional; the server otherwise discovers it for

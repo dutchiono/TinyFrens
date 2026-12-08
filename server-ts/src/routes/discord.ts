@@ -248,7 +248,7 @@ async function handleDiscordCommand(
 
   if (name === 'progress') {
     void (async () => {
-      const repoValue = context.config.GITHUB_REPO || 'dutchiono/TinyFrens';
+      const repoValue = context.config.GITHUB_REPO || 'straubmike/mega-cruise';
       const [owner, repo] = parseRepo(repoValue);
       const progress = await fetchGithubProgress(owner, repo, await context.githubAuth.token(owner, repo));
       await editOriginal(rest, interaction, renderTelegramUpdateBriefing(progress, null, repo));
@@ -278,7 +278,7 @@ async function handleDiscordCommand(
             .join('. '),
         });
       }
-      const footer = `_Filed from Discord channel \`${channelId}\` by <@${String(user.id || '')}> through TinyFrens, summarising ${stored.length} recent message(s). Please edit if the summary missed something._`;
+      const footer = `_Filed from Discord channel \`${channelId}\` by <@${String(user.id || '')}> through the Mega Cruise helper, summarising ${stored.length} recent message(s). Please edit if the summary missed something._`;
       const result = await fileCommunityIssue(context, {
         messages,
         chatTitle: `Discord channel ${channelId}`,

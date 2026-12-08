@@ -134,10 +134,10 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           : `the last ${Math.min(messages.length, historyLimit)} messages`;
       await say(`📝 Reading ${source} and drafting an issue…`);
       const footer = focus
-        ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, focused on one explicitly replied-to message with ${messages.length} recent message(s) supplied as context. Please edit if the summary missed something._`
+        ? `_Filed from Telegram chat \`${String(chatId)}\` by the Mega Cruise helper, focused on one explicitly replied-to message with ${messages.length} recent message(s) supplied as context. Please edit if the summary missed something._`
         : explicitDescription.trim()
-          ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot from the text supplied with /issue. Please edit if the summary missed something._`
-          : `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, summarising ${messages.length} recent message(s). Please edit if the summary missed something._`;
+          ? `_Filed from Telegram chat \`${String(chatId)}\` by the Mega Cruise helper from the text supplied with /issue. Please edit if the summary missed something._`
+          : `_Filed from Telegram chat \`${String(chatId)}\` by the Mega Cruise helper, summarising ${messages.length} recent message(s). Please edit if the summary missed something._`;
       const result = await fileCommunityIssue(context, {
         messages,
         description: explicitDescription,
@@ -464,8 +464,8 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           }
           return reply.status(200).send({ ok: true });
         } else if (data === 'gh:refresh') {
-          const repoStr = context.config.GITHUB_REPO || 'dutchiono/TinyFrens';
-          const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['dutchiono', 'TinyFrens'];
+          const repoStr = context.config.GITHUB_REPO || 'straubmike/mega-cruise';
+          const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['straubmike', 'mega-cruise'];
           const progress = await fetchGithubProgress(ownerPart, repoPart, await context.githubAuth.token(ownerPart, repoPart));
           const [ghText, ghKb] = renderGithubProgress(progress, repoPart);
           if (cqId) {
@@ -749,8 +749,8 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         }
 
         if (/^\/(?:progress|github|work)(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {
-          const repoStr = context.config.GITHUB_REPO || 'dutchiono/TinyFrens';
-          const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['dutchiono', 'TinyFrens'];
+          const repoStr = context.config.GITHUB_REPO || 'straubmike/mega-cruise';
+          const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['straubmike', 'mega-cruise'];
           const progress = await fetchGithubProgress(ownerPart, repoPart, await context.githubAuth.token(ownerPart, repoPart));
           const [progressText, progressKeyboard] = renderGithubProgress(progress, repoPart);
           await sendCommand({
@@ -834,8 +834,8 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           if (helpTopic) {
             answer = telegramHelpText(helpTopic);
           } else if (briefing) {
-            const repoStr = context.config.GITHUB_REPO || 'dutchiono/TinyFrens';
-            const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['dutchiono', 'TinyFrens'];
+            const repoStr = context.config.GITHUB_REPO || 'straubmike/mega-cruise';
+            const [ownerPart, repoPart] = repoStr.includes('/') ? repoStr.split('/', 2) : ['straubmike', 'mega-cruise'];
             const progress = await fetchGithubProgress(
               ownerPart,
               repoPart,
