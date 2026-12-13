@@ -343,7 +343,7 @@ export function telegramHelpText(topic: TelegramHelpTopic): string {
     '<b>🛠 Information</b>',
     '/progress — Website, Telegram, Discord, and backend updates.',
     '/status — Server status.',
-    '/issue — Open a GitHub issue from group chat.',
+    '/issue — Approved reporters can preview a report from recent topic context, written details or one selected reply.',
     '/myid — Your Telegram numeric user ID (DM only).',
     '',
     '<b>🔐 Group admins</b>',

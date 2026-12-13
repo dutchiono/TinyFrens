@@ -60,6 +60,8 @@ describe('Telegram conversation and issue orchestration', () => {
     context = createAppContext(loadConfig({
       TELEGRAM_BOT_TOKEN: 'bot-token',
       TELEGRAM_WEBHOOK_SECRET: 'webhook-secret',
+      TELEGRAM_DEPLOY_OWNER_ID: '5',
+      TELEGRAM_ISSUE_CONTEXT_TOPICS: '-30:12',
       TELEGRAM_MINIAPP_URL: 'https://tinyfrens.lol/web/',
       TELEGRAM_MINIAPP_DEEP_LINK: 'https://t.me/TinyFrensBot?startapp=party',
       GEMINI_API_KEY: 'ai-key',
@@ -135,57 +137,46 @@ describe('Telegram conversation and issue orchestration', () => {
     assert.equal(sent?.reply_to_message_id, 3);
   });
 
-  test('drafts a real issue from buffered chat and persists the mapping', async () => {
-    await webhook({ message: {
-      message_id: 4,
-      text: 'the vault is empty after transfer',
-      chat: { id: -30, type: 'group', title: 'Tiny Crew' },
-      from: { id: 5, first_name: 'Ada' },
-    } });
+  test('previews exact selected text without Gemini and posts on a same-topic one-shot confirmation', async () => {
+    issuePrompt = '';
+    createdIssue = null;
+    const chat = { id: -30, type: 'supergroup', title: 'Tiny Crew' };
+    const message = { chat, message_thread_id: 12 };
+    await webhook({ message: { ...message, message_id: 40, text: 'unrelated transcript', from: {id:6} } });
+    await webhook({ message: { ...message, message_id: 41, text: '/issue recent', from: {id:5} } });
+    assert.match(String(api.calls.at(-1)?.payload.text), /couldn’t identify an issue/);
     const response = await webhook({ message: {
-      message_id: 5,
-      text: '/issue',
-      chat: { id: -30, type: 'group', title: 'Tiny Crew' },
-      from: { id: 5, first_name: 'Ada' },
+      ...message, message_id: 42, text: '/issue',
+      reply_to_message: { ...message, message_id: 39, text: 'Vault is empty after transfer', from: {id:7} },
+      from: {id:5},
     } });
     assert.equal(response.statusCode, 200);
+    const preview=api.calls.at(-1)?.payload;
+    assert.match(String(preview?.text), /Vault is empty after transfer/);
+    assert.doesNotMatch(String(preview?.text), /unrelated transcript/);
+    assert.equal(preview?.message_thread_id, 12);
+    assert.equal(issuePrompt, '');
+    assert.equal(createdIssue, null);
+    const keyboard=preview?.reply_markup as {inline_keyboard:Array<Array<{callback_data:string}>>};
+    const data=keyboard.inline_keyboard[0][0].callback_data;
+    const previewId=api.calls.length;
+    const tap=(topic:number)=>webhook({callback_query:{
+      id:'fixture',from:{id:5},data,
+      message:{chat,message_thread_id:topic,message_id:previewId},
+    }});
+    await tap(13);
+    assert.equal(createdIssue,null);
+    await tap(12);
     assert.match(String(api.calls.at(-1)?.payload.text), /Opened issue #77/);
-    assert.equal(context.repos.telegram.getChatForIssue('dutchiono/TinyFrens', 77), '-30');
+    assert.equal(context.repos.telegram.getChatForIssue('dutchiono/TinyFrens', 77), undefined);
+    assert.equal(issuePrompt, '');
     assert.ok(createdIssue);
-    assert.deepEqual((createdIssue as Record<string, unknown>).labels, ['telegram', 'bug']);
-    assert.match(String((createdIssue as Record<string, unknown>).body), /Filed from Telegram chat `-30`/);
-  });
-
-  test('anchors a reply while retaining recent context and reports the source truthfully', async () => {
-    issuePrompt = '';
-    for (let index = 0; index < 25; index += 1) {
-      await webhook({ message: {
-        message_id: 100 + index,
-        text: `unrelated message ${index}`,
-        chat: { id: -31, type: 'group', title: 'Tiny Crew' },
-        from: { id: 6, first_name: 'Michael' },
-      } });
-    }
-    const replied = {
-      message_id: 99,
-      text: 'I was unable to connect the desktop app to bankr',
-      chat: { id: -31, type: 'group', title: 'Tiny Crew' },
-      from: { id: 7, first_name: 'no-one' },
-    };
-    await webhook({ message: {
-      message_id: 126,
-      text: '/issue',
-      chat: { id: -31, type: 'group', title: 'Tiny Crew' },
-      from: { id: 5, first_name: 'Ada' },
-      reply_to_message: replied,
-    } });
-
-    assert.match(issuePrompt, /PRIMARY REPORT/);
-    assert.match(issuePrompt, /\[Speaker: "no-one"\] I was unable to connect/);
-    assert.match(issuePrompt, /RECENT CHAT CONTEXT/);
-    assert.match(issuePrompt, /unrelated message/);
-    const progress = api.calls.findLast(call => String(call.payload.text).includes('drafting an issue'));
-    assert.match(String(progress?.payload.text), /replied-to message and recent context/);
-    assert.match(String(createdIssue?.body), /focused on one explicitly replied-to message with 25 recent message/);
+    const post=createdIssue as Record<string,unknown>;
+    assert.match(String(post.body), /Vault is empty after transfer/);
+    assert.doesNotMatch(String(post.body), /unrelated transcript|-30|Tiny Crew/);
+    assert.deepEqual(post.labels,['telegram']);
+    createdIssue=null;
+    await tap(12);
+    assert.equal(createdIssue,null);
   });
 });

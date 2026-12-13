@@ -25,7 +25,8 @@ import {
   TelegramChatEntry,
 } from '../integrations/telegram.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
-import { fileCommunityIssue } from '../domain/community-issues.js';
+import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
+import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
 import { requestSync, startCommunityLink } from '../domain/device-sync.js';
 import { isChatAdmin } from '../domain/telegram-moderation.js';
 import { sendTelegramCompanion } from '../domain/telegram-companion.js';
@@ -106,63 +107,49 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
     }, historyLimit);
   };
 
-  const fileIssueFromChat = async (
-    chatId: unknown,
-    chat: Record<string, unknown> | null,
-    token: string,
-    explicitDescription = '',
-    focus: TelegramChatEntry | null = null
-  ) => {
-    const say = async (text: string) => {
-      try {
-        await context.telegramApi.call('sendMessage', { chat_id: chatId, text }, token);
-      } catch {
-        // Telegram delivery is best effort after the webhook has been accepted.
-      }
-    };
-    try {
-      context.rateLimiter.limit(`tg-issue:${String(chatId)}`, 5, 3600, context.now());
-      const messages = history(chatId);
-      if (messages.length === 0 && !explicitDescription.trim() && !focus) {
-        await say('Describe the problem with /issue <what happened>, or reply /issue to a message describing it.');
-        return;
-      }
-      const source = focus
-        ? 'the replied-to message and recent context'
-        : explicitDescription.trim()
-          ? 'your report'
-          : `the last ${Math.min(messages.length, historyLimit)} messages`;
-      await say(`📝 Reading ${source} and drafting an issue…`);
-      const footer = focus
-        ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, focused on one explicitly replied-to message with ${messages.length} recent message(s) supplied as context. Please edit if the summary missed something._`
-        : explicitDescription.trim()
-          ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot from the text supplied with /issue. Please edit if the summary missed something._`
-          : `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, summarising ${messages.length} recent message(s). Please edit if the summary missed something._`;
-      const result = await fileCommunityIssue(context, {
-        messages,
-        description: explicitDescription,
-        focus: focus || undefined,
-        chatTitle: String(chat?.title || 'Telegram chat'),
-        linkTarget: String(chatId),
-        footer,
-      });
-      await say(`✅ Opened issue #${result.number}: ${result.title}\n${result.url}`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      const safeError = message === 'Please wait before trying again' ||
-        message.startsWith('GITHUB_REPO ') ||
-        message.startsWith('The model ') ||
-        message === 'GitHub issue filing is not configured.' ||
-        message === 'I have not seen enough conversation context to draft an issue yet.' ||
-        message === 'No issue to file from this conversation' ||
-        message === 'No recent conversation to summarise';
-      if (safeError) {
-        await say(`I couldn't file that issue: ${message}`);
-      } else {
-        await say('Something went wrong while filing that issue. Please try again.');
-      }
-    }
-  };
+  const issueWorkflow=createTelegramIssueWorkflow({
+    now:context.now,
+    ownerId:context.config.TELEGRAM_DEPLOY_OWNER_ID,
+    reporterIds:context.config.TELEGRAM_ISSUE_REPORTER_IDS.split(',').map(value=>value.trim()).filter(Boolean),
+    handle:context.config.TELEGRAM_BOT_USERNAME,
+    repo:()=>context.config.GITHUB_REPO,
+    useContext:where=>context.config.TELEGRAM_ISSUE_CONTEXT_TOPICS
+      .split(',').map(value=>value.trim()).includes(`${where.chatId}:${where.threadId}`),
+    rate:chatId=>context.rateLimiter.limit(`tg-issue:${chatId}`,5,3600,context.now()),
+    async publish(draft,loc){
+      const [owner,repo]=parseRepo(draft.repo);
+      const token=await context.githubAuth.token(owner,repo);
+      if(!token)return;
+      const noRedirect:typeof fetch=(url,init)=>fetch(url,{...init,redirect:'error'});
+      const available=await listLabels(owner,repo,token,noRedirect);
+      const labels=filterLabels(labelsFromEnv(context.config.GITHUB_ISSUE_LABELS),available);
+      const created=await createIssue(owner,repo,token,draft.title,draft.body,labels,noRedirect);
+      const result=responseSummary(created.data,created.status,owner,repo);
+      if(!result.ok||created.status!==201)return;
+      try{if(loc.threadId===0)context.repos.telegram.linkChatToIssue(result.repo,result.number,String(loc.chatId));}
+      catch{app.log.warn('Telegram issue notification mapping could not be saved');}
+      return result.number;
+    },
+  });
+  const issueIo=(token:string)=>({
+    async send(scope:{chatId:number;threadId:number},payload:Record<string,unknown>){
+      try{
+        const sent=await context.telegramApi.call('sendMessage',{
+          chat_id:scope.chatId,...(scope.threadId>0?{message_thread_id:scope.threadId}:{}),...payload,
+          link_preview_options:{is_disabled:true},
+        },token);
+        const result=sent.data?.result;
+        if(sent.status===200&&sent.data?.ok===true&&result&&typeof result==='object'){
+          const id=(result as Record<string,unknown>).message_id;
+          return typeof id==='number'?id:undefined;
+        }
+      }catch{/* Delivery failure does not risk publishing a hidden draft. */}
+    },
+    async ack(id:string,text:string){
+      try{await context.telegramApi.call('answerCallbackQuery',{callback_query_id:id,text},token);}
+      catch{/* The one-shot decision is still respected. */}
+    },
+  });
 
   app.post('/api/telegram/auth', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -311,6 +298,12 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         const cqChat = (cqMsg.chat && typeof cqMsg.chat === 'object') ? (cqMsg.chat as Record<string, unknown>) : chat;
         const cqChatId = cqChat?.id ?? chatId;
         const cqMsgId = cqMsg.message_id as number | undefined;
+
+        if(data.startsWith('issue:')){
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          await issueWorkflow.callback(cq,issueIo(token));
+          return reply.status(200).send({ok:true});
+        }
 
         if (data.startsWith('g:')) {
           if (cqId) {
@@ -801,6 +794,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
 
         if ((kind === 'message' || kind === 'mention') && chatId !== null && chatId !== undefined) {
           remember(chatId, telegramMessage);
+          if(secret)issueWorkflow.remember(telegramMessage);
         }
 
         if (kind === 'start' && chatId !== null && chatId !== undefined) {
@@ -818,12 +812,9 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         }
 
         if (kind === 'issue' && chatId !== null && chatId !== undefined) {
-          const replied = telegramMessage.reply_to_message;
-          if (replied && typeof replied === 'object') remember(chatId, replied as Record<string, unknown>);
-          const inlineDescription = text.replace(/^\/issue(?:@\w+)?\s*/i, '').trim();
-          const entry = chatMessage({ message: replied });
-          await fileIssueFromChat(chatId, chat, token, inlineDescription, entry);
-          return reply.status(200).send({ ok: true });
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          await issueWorkflow.draft(telegramMessage,issueIo(token));
+          return reply.status(200).send({ok:true});
         }
 
         if (kind === 'mention' && chatId !== null && chatId !== undefined) {
