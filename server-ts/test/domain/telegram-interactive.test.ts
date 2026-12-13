@@ -27,7 +27,7 @@ describe('Telegram interactive parity', () => {
     assert.equal(redactSecrets(normal), normal);
   });
 
-  test('enforces owner and group-admin permissions', () => {
+  test('limits server diagnostics to exact private operator', () => {
     const owner = { username: 'dutchiono', id: 1 };
     const user = { username: 'random_user', id: 2 };
     const group = { type: 'supergroup', id: -100 };
@@ -35,11 +35,12 @@ describe('Telegram interactive parity', () => {
     assert.equal(isOwner(owner, '1'), true);
     assert.equal(isOwner({ username: 'dutchiono', id: 2 }, '1'), false);
     assert.equal(isOwner(user), false);
-    assert.equal(canAccessAdminTools(owner, direct, false, '1'), true);
-    assert.equal(canAccessAdminTools(owner, group, false, '1'), true);
-    assert.equal(canAccessAdminTools(user, direct, true), false);
-    assert.equal(canAccessAdminTools(user, group, true), true);
-    assert.equal(canAccessAdminTools(user, group, false), false);
+    assert.equal(canAccessAdminTools(owner, direct, '1'), true);
+    assert.equal(canAccessAdminTools(owner, group, '1'), false);
+    assert.equal(canAccessAdminTools(user, direct, '1'), false);
+    assert.equal(canAccessAdminTools(owner, {...direct,id:9}, '1'), false);
+    assert.equal(canAccessAdminTools({...owner,is_bot:true}, direct, '1'), false);
+    assert.equal(canAccessAdminTools(owner, direct), false);
   });
 
   test('fetches, caches, and renders GitHub progress', async () => {
@@ -130,14 +131,17 @@ describe('Telegram interactive parity', () => {
   test('renders public status and private admin triage', () => {
     const db = createDbConnection(':memory:');
     runMigrations(db);
-    const [status] = publicServerStatus(2, 7300);
-    assert.match(status, /2h 1m/);
-    assert.match(status, /2 spaces/);
-    assert.doesNotMatch(status, /dutchiono/);
-    const triage = adminServerTriage(db, 2, 7300);
-    assert.match(triage, /TinyFrens Host & Server Triage/);
-    assert.match(triage, /@dutchiono/);
-    assert.match(triage, /Active Rooms:<\/b> 2/);
+    const [status,keyboard]=publicServerStatus(1000,true);
+    assert.match(status,/1970-01-01 00:16:40 UTC/);
+    assert.match(status,/Local relay health: passed/);
+    assert.match(status,/Game site: not checked/);
+    assert.equal(keyboard.inline_keyboard[0][1].url,'https://tinyfrens.lol/web/');
+    assert.doesNotMatch(status,/dutchiono|active rooms|systems operational/i);
+    assert.match(publicServerStatus(1000,false)[0],/Local relay health: did not pass/);
+    const triage = adminServerTriage(db,7300);
+    assert.match(triage,/TinyFrens Host & Server Triage/);
+    assert.match(triage,/Process Uptime:<\/b> 2h 1m/);
+    assert.doesNotMatch(triage,/all checks passing|active rooms|zero-leak/i);
     db.close();
   });
 });

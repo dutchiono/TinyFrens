@@ -28,7 +28,7 @@ import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../do
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
 import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
 import { requestSync, startCommunityLink } from '../domain/device-sync.js';
-import { isChatAdmin } from '../domain/telegram-moderation.js';
+import { readLocalRelayHealth } from './health.js';
 import { sendTelegramCompanion } from '../domain/telegram-companion.js';
 import { joinEnergyPoweredScrapRun, scrapEnergyError, scrapEnergyStatus } from '../domain/scrap-energy.js';
 import {
@@ -79,6 +79,8 @@ async function callTelegramApi(
 }
 
 export function registerTelegramRoutes(app: FastifyInstance, context: AppContext): void {
+  const statusCard=()=>publicServerStatus(context.now(),readLocalRelayHealth(context));
+  const botHandle=(context.config.TELEGRAM_BOT_USERNAME||'TinyFrensBot').replace(/^@/,'').toLowerCase();
   const scrapCardPublications = new Map<string, Promise<boolean>>();
   const historyLimit = Math.max(1, Math.min(200, context.config.TELEGRAM_ISSUE_HISTORY));
   const miniapp = context.config.TELEGRAM_MINIAPP_URL.split('#', 1)[0];
@@ -485,30 +487,20 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
             );
           }
           return reply.status(200).send({ ok: true });
-        } else if (data === 'status:refresh') {
-          const uptime = Math.floor(context.now() - context.startTime);
-          const [stText, stKb] = publicServerStatus(0, uptime);
-          if (cqId) {
-            await callTelegramApi(
-              'answerCallbackQuery',
-              { callback_query_id: cqId, text: 'Refreshed server status.' },
-              token
-            );
+        } else if(data==='status:refresh'){
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          if(cqId&&typeof cqChatId==='number'&&Number.isSafeInteger(cqChatId)&&cqChatId!==0&&
+              typeof cqMsgId==='number'&&Number.isSafeInteger(cqMsgId)&&cqMsgId>0){
+            const [text,reply_markup]=statusCard();
+            try{
+              const edited=await context.telegramApi.call('editMessageText',
+                {chat_id:cqChatId,message_id:cqMsgId,text,reply_markup,link_preview_options:{is_disabled:true}},token);
+              const same=edited.status===400&&String(edited.data?.description??'').toLowerCase().includes('message is not modified');
+              const note=edited.status===200&&edited.data?.ok===true?'Updated local relay check.':same?'Already current.':'Could not update this card. Send /status for a fresh check.';
+              await context.telegramApi.call('answerCallbackQuery',{callback_query_id:cqId,text:note},token);
+            }catch{/* Do not claim a refresh if Telegram didn't confirm the edit. */}
           }
-          if (cqChatId && cqMsgId) {
-            await callTelegramApi(
-              'editMessageText',
-              {
-                chat_id: cqChatId,
-                message_id: cqMsgId,
-                text: stText,
-                parse_mode: 'HTML',
-                reply_markup: stKb,
-              },
-              token
-            );
-          }
-          return reply.status(200).send({ ok: true });
+          return reply.status(200).send({ok:true});
         }
 
         if (cqId) {
@@ -758,31 +750,32 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           return reply.status(200).send({ ok: true });
         }
 
-        if (/^\/status(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {
-          const [statusText, statusKeyboard] = publicServerStatus(0, Math.floor(context.now() - context.startTime));
+        const statusCommand=text.match(/^\/status(?:@(\w+))?(?:\s+refresh)?\s*$/i);
+        if(statusCommand&&typeof chatId==='number'&&Number.isSafeInteger(chatId)&&chatId!==0){
+          if(statusCommand[1]&&statusCommand[1].toLowerCase()!==botHandle)return reply.status(200).send({ok:true});
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          const [statusText,statusKeyboard]=statusCard();
+          const topic=telegramMessage.message_thread_id;
           await sendCommand({
-            chat_id: chatId,
-            text: statusText,
-            parse_mode: 'HTML',
-            reply_markup: statusKeyboard,
+            chat_id:chatId,...(typeof topic==='number'&&Number.isSafeInteger(topic)&&topic>0?{message_thread_id:topic}:{}),
+            text:statusText,reply_markup:statusKeyboard,link_preview_options:{is_disabled:true},
           });
-          return reply.status(200).send({ ok: true });
+          return reply.status(200).send({ok:true});
         }
 
         if (/^\/(?:admin|server|triage)(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {
-          const groupAdmin = chat
-            ? await isChatAdmin(context.telegramApi, chat, sender, token, telegramMessage)
-            : false;
-          if (!canAccessAdminTools(sender, chat, groupAdmin, context.config.TELEGRAM_DEPLOY_OWNER_ID)) {
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          const officer=context.config.TELEGRAM_DEPLOY_OWNER_ID??context.config.TELEGRAM_ISSUE_OPERATOR_ID;
+          if(telegramMessage.sender_chat||!canAccessAdminTools(sender,chat,officer)){
             await sendCommand({
               chat_id: chatId,
-              text: '🔒 Access Denied: Server triage and administrative diagnostics are restricted to @dutchiono.',
+              text: 'Access Denied: Server diagnostics are available only in the configured operator’s private chat.',
             });
             return reply.status(200).send({ ok: true });
           }
           await sendCommand({
             chat_id: chatId,
-            text: adminServerTriage(context.db, 0, Math.floor(context.now() - context.startTime)),
+            text: adminServerTriage(context.db, Math.floor(context.now() - context.startTime)),
             parse_mode: 'HTML',
           });
           return reply.status(200).send({ ok: true });

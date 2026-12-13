@@ -26,10 +26,11 @@ export function isOwner(sender: unknown, ownerId?: string): boolean {
     String((sender as Record<string, unknown>).id ?? '') === ownerId);
 }
 
-export function canAccessAdminTools(sender: unknown, chat: unknown, isAdmin = false, ownerId?: string): boolean {
-  if (isOwner(sender, ownerId)) return true;
-  const chatType = chat && typeof chat === 'object' ? (chat as Record<string, unknown>).type : null;
-  return (chatType === 'group' || chatType === 'supergroup') && isAdmin;
+export function canAccessAdminTools(sender: unknown, chat: unknown, ownerId?: string): boolean {
+  if(!sender||typeof sender!=='object'||!chat||typeof chat!=='object')return false;
+  const actor=sender as Record<string,unknown>, room=chat as Record<string,unknown>;
+  return room.type==='private'&&typeof actor.id==='number'&&Number.isSafeInteger(actor.id)&&actor.id>0&&
+    room.id===actor.id&&actor.is_bot!==true&&isOwner(sender,ownerId);
 }
 
 export const SHAPES = ['cat', 'blob', 'robot', 'bunny', 'duck', 'pig', 'frog', 'turtle'];
@@ -342,7 +343,7 @@ export function telegramHelpText(topic: TelegramHelpTopic): string {
     '',
     '<b>🛠 Information</b>',
     '/progress — Website, Telegram, Discord, and backend updates.',
-    '/status — Server status.',
+    '/status or /status refresh — Check the Telegram relay; includes a link to the game.',
     '/issue — Approved reporters can preview a report from recent topic context, written details or one selected reply.',
     '/issue enable or /issue disable — The configured owner can change lookback in this exact topic.',
     '/myid — Your Telegram numeric user ID (DM only).',
@@ -690,30 +691,24 @@ export function renderTelegramUpdateBriefing(
 }
 
 export function publicServerStatus(
-  roomCount = 0,
-  uptimeSeconds = 0
+  checkedAtSeconds: number,
+  localRelayHealthy: boolean
 ): [string, { inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> }] {
-  const hours = Math.floor(uptimeSeconds / 3600);
-  const minutes = Math.floor((uptimeSeconds % 3600) / 60);
-
-  const text =
-    '🟢 <b>TinyFrens Server Status: Online</b>\n' +
-    '━━━━━━━━━━━━━━━━━━━━━\n' +
-    `⏱️ <b>Uptime:</b> ${hours}h ${minutes}m\n` +
-    `🌳 <b>Active Plaza Rooms:</b> ${roomCount} spaces\n` +
-    '📱 <b>Mini App & Web:</b> https://tinyfrens.lol\n' +
-    '✨ Systems operational and syncing.';
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        { text: '🔄 Refresh Status', callback_data: 'status:refresh' },
-        { text: '🐾 Step into Plaza', url: 'https://tinyfrens.lol/#party' },
-      ],
-    ],
-  };
-
-  return [text, keyboard];
+  const checked=new Date(checkedAtSeconds*1000);
+  const when=Number.isFinite(checked.getTime())
+    ? checked.toISOString().slice(0,19).replace('T',' ')+' UTC'
+    : 'time unavailable';
+  const text=[
+    'TinyFrens status',
+    'Checked: '+when,
+    'Telegram relay: responding',
+    'Local relay health: '+(localRelayHealthy?'passed':'did not pass'),
+    'Game site: not checked by this bot',
+  ].join('\n');
+  return [text,{inline_keyboard:[
+    [{text:'Refresh status',callback_data:'status:refresh'},
+      {text:'Open TinyFrens',url:'https://tinyfrens.lol/web/'}],
+  ]}];
 }
 
 function tableExists(db: DatabaseConnection, tableName: string): boolean {
@@ -729,7 +724,6 @@ function tableCount(db: DatabaseConnection, tableName: string): number {
 
 export function adminServerTriage(
   db: DatabaseConnection,
-  roomCount = 0,
   uptimeSeconds = 0
 ): string {
   const hours = Math.floor(uptimeSeconds / 3600);
@@ -737,14 +731,11 @@ export function adminServerTriage(
   return (
     '🩺 <b>TinyFrens Host & Server Triage</b>\n' +
     '━━━━━━━━━━━━━━━━━━━━━━\n' +
-    '👤 <b>Authorized Admin:</b> @dutchiono\n' +
     `⏱️ <b>Process Uptime:</b> ${hours}h ${minutes}m (${uptimeSeconds}s)\n` +
-    `🌳 <b>Active Rooms:</b> ${roomCount}\n` +
     `🐾 <b>Total Registered Pets:</b> ${tableCount(db, 'pets')}\n` +
     `🎮 <b>Telegram Game Pets:</b> ${tableCount(db, 'tg_fren_game')}\n` +
     `🛡️ <b>Active Chat Filters:</b> ${tableCount(db, 'tg_filters')}\n` +
     `🚫 <b>Blocklist Patterns:</b> ${tableCount(db, 'tg_blocklist')}\n` +
-    '🔒 <b>Zero-Leak Security:</b> Redaction interceptor active\n' +
-    '✅ <b>Integrity:</b> All checks passing.'
+    'Local process and database counters only. No external health check was run.'
   );
 }

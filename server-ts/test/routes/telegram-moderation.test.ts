@@ -25,6 +25,7 @@ describe('Telegram moderation webhook orchestration', () => {
   let app: FastifyInstance;
   let context: ReturnType<typeof createAppContext>;
   let api: FakeTelegramApi;
+  let clock=1000;
 
   before(async () => {
     const db = createDbConnection(':memory:');
@@ -34,10 +35,10 @@ describe('Telegram moderation webhook orchestration', () => {
       TELEGRAM_BOT_TOKEN: 'bot-token',
       TELEGRAM_WEBHOOK_SECRET: 'webhook-secret',
       TELEGRAM_MODERATION: 'true',
-      TELEGRAM_DEPLOY_OWNER_ID: '969561894',
+      TELEGRAM_ISSUE_OPERATOR_ID: '969561894',
     }), db, {
       telegramApi: api,
-      now: () => 1000,
+      now: () => clock,
     });
     app = await buildApp({ context });
     await app.ready();
@@ -264,11 +265,11 @@ describe('Telegram moderation webhook orchestration', () => {
       chat,
       from: { id: 22, first_name: 'Ada' },
     });
-    assert.match(String(api.calls.at(-1)?.payload.text), /Server Status: Online/);
+    assert.match(String(api.calls.at(-1)?.payload.text), /Telegram relay: responding/);
   });
 
   test('restricts admin triage in DMs to the owner', async () => {
-    const chat = { id: -300, type: 'private' };
+    const chat = { id: 969561894, type: 'private' };
     await webhook({
       message_id: 8,
       text: '/admin',
@@ -285,5 +286,46 @@ describe('Telegram moderation webhook orchestration', () => {
     });
     assert.match(String(api.calls.at(-1)?.payload.text), /Host & Server Triage/);
     assert.doesNotMatch(String(api.calls.at(-1)?.payload.text), /bot-token/);
+  });
+  test('public status and both refresh paths report a fresh local check, never global health',async()=>{
+    const chat={id:-321,type:'supergroup'};
+    const actor={id:22};
+    await webhook({message_id:201,chat,from:actor,message_thread_id:12,text:'/status'});
+    const first=api.calls.at(-1)?.payload;
+    assert.equal(first?.message_thread_id,12);
+    assert.match(String(first?.text),/00:16:40 UTC/);
+    assert.match(String(first?.text),/Local relay health: passed/);
+    assert.match(String(first?.text),/Game site: not checked/);
+    assert.doesNotMatch(String(first?.text),/active rooms|online|all checks|bot-token|operator/i);
+    clock=1001;
+    await webhook({message_id:202,chat,from:actor,message_thread_id:12,text:'/status@TinyFrensBot refresh'});
+    assert.match(String(api.calls.at(-1)?.payload.text),/00:16:41 UTC/);
+    const prior=api.calls.length;
+    await webhook({message_id:203,chat,from:actor,text:'/status@OtherBot'});
+    assert.equal(api.calls.length,prior);
+    clock=1002;
+    const response=await app.inject({method:'POST',url:'/api/telegram/webhook',
+      headers:{'x-telegram-bot-api-secret-token':'webhook-secret'},
+      payload:{callback_query:{id:'status-test',data:'status:refresh',from:actor,message:{chat,message_id:99}}}});
+    assert.equal(response.statusCode,200);
+    const edit=api.calls.findLast(call=>call.method==='editMessageText')?.payload;
+    assert.match(String(edit?.text),/00:16:42 UTC/);
+    assert.match(String(edit?.text),/Game site: not checked/);
+    assert.equal(edit?.message_id,99);
+    assert.equal(api.calls.at(-1)?.method,'answerCallbackQuery');
+    assert.match(String(api.calls.at(-1)?.payload.text),/Updated local relay check/);
+  });
+
+  test('Telegram group admin and even the configured operator in a group cannot see private diagnostics',async()=>{
+    const chat={id:-444,type:'group'};
+    api.members.set(22,'administrator');
+    for(const id of [22,969561894]){
+      await webhook({message_id:205,chat,from:{id},text:'/admin'});
+      const body=String(api.calls.at(-1)?.payload.text);
+      assert.match(body,/Access Denied/);
+      assert.doesNotMatch(body,/Total Registered Pets|Blocklist Patterns/);
+    }
+    await webhook({message_id:206,chat:{id:37,type:'private'},from:{id:969561894},text:'/triage'});
+    assert.match(String(api.calls.at(-1)?.payload.text),/Access Denied/);
   });
 });
