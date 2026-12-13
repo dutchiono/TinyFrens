@@ -16,6 +16,7 @@ import { registerFarcasterRoutes } from './routes/farcaster.js';
 import { registerGithubRoutes } from './routes/github.js';
 import { registerDiscordRoutes } from './routes/discord.js';
 import { registerTelegramRoutes } from './routes/telegram.js';
+import type { FrenRelayHostOptions } from './integrations/telegram-fren-relay.js';
 import { registerInternalRoutes } from './routes/internal.js';
 import { registerRegistrationRoutes } from './routes/register.js';
 import { registerAccountRoutes } from './routes/account.js';
@@ -34,6 +35,7 @@ export interface AppOptions {
   context: AppContext;
   serverOptions?: FastifyServerOptions;
   onRoute?: (route: RouteOptions) => void;
+  frenRelay?: FrenRelayHostOptions;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
@@ -102,7 +104,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Webhooks and external integrations (Phase 5)
   registerGithubRoutes(app, context);
   registerDiscordRoutes(app, context);
-  registerTelegramRoutes(app, context);
+  registerTelegramRoutes(app, context, options.frenRelay);
   registerInternalRoutes(app, context);
 
   // Account and device sync (Phase 6 Slice 6A)
