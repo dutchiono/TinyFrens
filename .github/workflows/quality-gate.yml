@@ -64,6 +64,7 @@ jobs:
           node scripts/test-account-header.cjs
           node scripts/test-connections.cjs
           node scripts/test-device-sync-client.cjs
+          node scripts/test-friends-profile-recovery.mjs
 
       - name: Test pet engine care rules
         run: node scripts/test-pet-engine.cjs
