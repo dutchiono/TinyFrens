@@ -91,6 +91,20 @@ export interface CommunityChatMessageRow {
 export class TelegramRepository {
   constructor(private db: DatabaseConnection) {}
 
+  getIssueContextTopic(chatId: string, threadId: number): {enabled:boolean;changedAt:number}|undefined {
+    const row=this.db.prepare<{enabled:number;changed_at:number}>(
+      'SELECT enabled, changed_at FROM telegram_issue_context_topics WHERE chat_id=? AND thread_id=?'
+    ).get(chatId,threadId);
+    return row?{enabled:row.enabled===1,changedAt:row.changed_at}:undefined;
+  }
+
+  setIssueContextTopic(chatId: string, threadId: number, enabled: boolean, changedAt: number): void {
+    this.db.prepare(
+      `INSERT INTO telegram_issue_context_topics(chat_id, thread_id, enabled, changed_at) VALUES(?,?,?,?)
+       ON CONFLICT(chat_id, thread_id) DO UPDATE SET enabled=excluded.enabled, changed_at=excluded.changed_at`
+    ).run(chatId,threadId,enabled?1:0,changedAt);
+  }
+
   // TG Users Link
   getPetIdForTgUser(tgId: string): string | undefined {
     const row = this.db.prepare<{ pet_id: string }>(

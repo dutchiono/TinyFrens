@@ -20,7 +20,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    # The recovery relay uses a system service and a separate deploy identity.
+    # Do not let the old user-service publisher replace it until it is migrated.
+    if: ${{ github.ref == 'refs/heads/main' && vars.TF_BACKEND_AUTODEPLOY_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

@@ -10,9 +10,7 @@ import {
   directLinkRequest,
   adminServerTriage,
   canAccessAdminTools,
-  chatMessage,
   fetchGithubProgress,
-  generateTelegramReply,
   linkCode,
   publicServerStatus,
   renderGithubProgress,
@@ -22,12 +20,13 @@ import {
   telegramHelpTopicRequest,
   telegramUpdateBriefingRequest,
   TG_API,
-  TelegramChatEntry,
 } from '../integrations/telegram.js';
+import { createTelegramAi, telegramAiPrompt } from '../integrations/telegram-ai.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
-import { fileCommunityIssue } from '../domain/community-issues.js';
+import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
+import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
 import { requestSync, startCommunityLink } from '../domain/device-sync.js';
-import { isChatAdmin } from '../domain/telegram-moderation.js';
+import { readLocalRelayHealth } from './health.js';
 import { sendTelegramCompanion } from '../domain/telegram-companion.js';
 import { joinEnergyPoweredScrapRun, scrapEnergyError, scrapEnergyStatus } from '../domain/scrap-energy.js';
 import {
@@ -78,91 +77,65 @@ async function callTelegramApi(
 }
 
 export function registerTelegramRoutes(app: FastifyInstance, context: AppContext): void {
+  const statusCard=()=>publicServerStatus(context.now(),readLocalRelayHealth(context));
+  const botHandle=(context.config.TELEGRAM_BOT_USERNAME||'TinyFrensBot').replace(/^@/,'').toLowerCase();
   const scrapCardPublications = new Map<string, Promise<boolean>>();
-  const historyLimit = Math.max(1, Math.min(200, context.config.TELEGRAM_ISSUE_HISTORY));
   const miniapp = context.config.TELEGRAM_MINIAPP_URL.split('#', 1)[0];
   const deepLink = context.config.TELEGRAM_MINIAPP_DEEP_LINK || 'https://t.me/TinyFrensBot?startapp=party';
 
-  const history = (chatId: unknown): TelegramChatEntry[] =>
-    context.repos.telegram.listCommunityMessages('telegram', String(chatId), historyLimit)
-      .map(row => ({ name: row.display_name, text: row.content, date: row.created_at }));
+  const answerAi = createTelegramAi({
+    geminiKey: context.config.GEMINI_API_KEY || context.config.GOOGLE_API_KEY,
+    geminiModel: context.config.GEMINI_MODEL,
+    openrouterKey: context.config.TELEGRAM_OPENROUTER_API_KEY,
+    now: () => context.now() * 1000,
+  });
 
-  const remember = (chatId: unknown, telegramMessage: Record<string, unknown>) => {
-    const entry = chatMessage({ message: telegramMessage });
-    if (!entry) return;
-    const sender = telegramMessage.from && typeof telegramMessage.from === 'object'
-      ? telegramMessage.from as Record<string, unknown>
-      : {};
-    const messageId = String(telegramMessage.message_id || '');
-    if (!messageId) return;
-    context.repos.telegram.rememberCommunityMessage({
-      platform: 'telegram',
-      room_id: String(chatId),
-      message_id: messageId,
-      user_id: String(sender.id || ''),
-      display_name: entry.name,
-      content: entry.text,
-      created_at: Number(telegramMessage.date) || Math.floor(context.now()),
-    }, historyLimit);
-  };
-
-  const fileIssueFromChat = async (
-    chatId: unknown,
-    chat: Record<string, unknown> | null,
-    token: string,
-    explicitDescription = '',
-    focus: TelegramChatEntry | null = null
-  ) => {
-    const say = async (text: string) => {
-      try {
-        await context.telegramApi.call('sendMessage', { chat_id: chatId, text }, token);
-      } catch {
-        // Telegram delivery is best effort after the webhook has been accepted.
-      }
-    };
-    try {
-      context.rateLimiter.limit(`tg-issue:${String(chatId)}`, 5, 3600, context.now());
-      const messages = history(chatId);
-      if (messages.length === 0 && !explicitDescription.trim() && !focus) {
-        await say('Describe the problem with /issue <what happened>, or reply /issue to a message describing it.');
-        return;
-      }
-      const source = focus
-        ? 'the replied-to message and recent context'
-        : explicitDescription.trim()
-          ? 'your report'
-          : `the last ${Math.min(messages.length, historyLimit)} messages`;
-      await say(`📝 Reading ${source} and drafting an issue…`);
-      const footer = focus
-        ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, focused on one explicitly replied-to message with ${messages.length} recent message(s) supplied as context. Please edit if the summary missed something._`
-        : explicitDescription.trim()
-          ? `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot from the text supplied with /issue. Please edit if the summary missed something._`
-          : `_Filed from Telegram chat \`${String(chatId)}\` by the TinyFrens bot, summarising ${messages.length} recent message(s). Please edit if the summary missed something._`;
-      const result = await fileCommunityIssue(context, {
-        messages,
-        description: explicitDescription,
-        focus: focus || undefined,
-        chatTitle: String(chat?.title || 'Telegram chat'),
-        linkTarget: String(chatId),
-        footer,
-      });
-      await say(`✅ Opened issue #${result.number}: ${result.title}\n${result.url}`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      const safeError = message === 'Please wait before trying again' ||
-        message.startsWith('GITHUB_REPO ') ||
-        message.startsWith('The model ') ||
-        message === 'GitHub issue filing is not configured.' ||
-        message === 'I have not seen enough conversation context to draft an issue yet.' ||
-        message === 'No issue to file from this conversation' ||
-        message === 'No recent conversation to summarise';
-      if (safeError) {
-        await say(`I couldn't file that issue: ${message}`);
-      } else {
-        await say('Something went wrong while filing that issue. Please try again.');
-      }
-    }
-  };
+  const issueWorkflow=createTelegramIssueWorkflow({
+    now:context.now,
+    ownerId:context.config.TELEGRAM_ISSUE_OPERATOR_ID??context.config.TELEGRAM_DEPLOY_OWNER_ID,
+    reporterIds:context.config.TELEGRAM_ISSUE_REPORTER_IDS.split(',').map(value=>value.trim()).filter(Boolean),
+    handle:context.config.TELEGRAM_BOT_USERNAME,
+    repo:()=>context.config.GITHUB_REPO,
+    canPublish:()=>Boolean(context.config.GITHUB_TOKEN||(context.config.GITHUB_APP_ID&&context.config.GITHUB_APP_PRIVATE_KEY_PATH&&context.config.GITHUB_APP_INSTALLATION_ID)),
+    topicSetting:where=>context.repos.telegram.getIssueContextTopic(String(where.chatId),where.threadId),
+    saveTopicSetting:(where,enabled,changedAt)=>context.repos.telegram.setIssueContextTopic(String(where.chatId),where.threadId,enabled,changedAt),
+    useContext:where=>context.config.TELEGRAM_ISSUE_CONTEXT_TOPICS
+      .split(',').map(value=>value.trim()).includes(`${where.chatId}:${where.threadId}`),
+    rate:chatId=>context.rateLimiter.limit(`tg-issue:${chatId}`,5,3600,context.now()),
+    async publish(draft,loc){
+      const [owner,repo]=parseRepo(draft.repo);
+      const token=await context.githubAuth.token(owner,repo);
+      if(!token)return;
+      const noRedirect:typeof fetch=(url,init)=>fetch(url,{...init,redirect:'error'});
+      const available=await listLabels(owner,repo,token,noRedirect);
+      const labels=filterLabels(labelsFromEnv(context.config.GITHUB_ISSUE_LABELS),available);
+      const created=await createIssue(owner,repo,token,draft.title,draft.body,labels,noRedirect);
+      const result=responseSummary(created.data,created.status,owner,repo);
+      if(!result.ok||created.status!==201)return;
+      try{if(loc.threadId===0)context.repos.telegram.linkChatToIssue(result.repo,result.number,String(loc.chatId));}
+      catch{app.log.warn('Telegram issue notification mapping could not be saved');}
+      return result.number;
+    },
+  });
+  const issueIo=(token:string)=>({
+    async send(scope:{chatId:number;threadId:number},payload:Record<string,unknown>){
+      try{
+        const sent=await context.telegramApi.call('sendMessage',{
+          chat_id:scope.chatId,...(scope.threadId>0?{message_thread_id:scope.threadId}:{}),...payload,
+          link_preview_options:{is_disabled:true},
+        },token);
+        const result=sent.data?.result;
+        if(sent.status===200&&sent.data?.ok===true&&result&&typeof result==='object'){
+          const id=(result as Record<string,unknown>).message_id;
+          return typeof id==='number'?id:undefined;
+        }
+      }catch{/* Delivery failure does not risk publishing a hidden draft. */}
+    },
+    async ack(id:string,text:string){
+      try{await context.telegramApi.call('answerCallbackQuery',{callback_query_id:id,text},token);}
+      catch{/* The one-shot decision is still respected. */}
+    },
+  });
 
   app.post('/api/telegram/auth', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -311,6 +284,12 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         const cqChat = (cqMsg.chat && typeof cqMsg.chat === 'object') ? (cqMsg.chat as Record<string, unknown>) : chat;
         const cqChatId = cqChat?.id ?? chatId;
         const cqMsgId = cqMsg.message_id as number | undefined;
+
+        if(data.startsWith('issue:')){
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          await issueWorkflow.callback(cq,issueIo(token));
+          return reply.status(200).send({ok:true});
+        }
 
         if (data.startsWith('g:')) {
           if (cqId) {
@@ -489,30 +468,20 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
             );
           }
           return reply.status(200).send({ ok: true });
-        } else if (data === 'status:refresh') {
-          const uptime = Math.floor(context.now() - context.startTime);
-          const [stText, stKb] = publicServerStatus(0, uptime);
-          if (cqId) {
-            await callTelegramApi(
-              'answerCallbackQuery',
-              { callback_query_id: cqId, text: 'Refreshed server status.' },
-              token
-            );
+        } else if(data==='status:refresh'){
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          if(cqId&&typeof cqChatId==='number'&&Number.isSafeInteger(cqChatId)&&cqChatId!==0&&
+              typeof cqMsgId==='number'&&Number.isSafeInteger(cqMsgId)&&cqMsgId>0){
+            const [text,reply_markup]=statusCard();
+            try{
+              const edited=await context.telegramApi.call('editMessageText',
+                {chat_id:cqChatId,message_id:cqMsgId,text,reply_markup,link_preview_options:{is_disabled:true}},token);
+              const same=edited.status===400&&String(edited.data?.description??'').toLowerCase().includes('message is not modified');
+              const note=edited.status===200&&edited.data?.ok===true?'Updated local relay check.':same?'Already current.':'Could not update this card. Send /status for a fresh check.';
+              await context.telegramApi.call('answerCallbackQuery',{callback_query_id:cqId,text:note},token);
+            }catch{/* Do not claim a refresh if Telegram didn't confirm the edit. */}
           }
-          if (cqChatId && cqMsgId) {
-            await callTelegramApi(
-              'editMessageText',
-              {
-                chat_id: cqChatId,
-                message_id: cqMsgId,
-                text: stText,
-                parse_mode: 'HTML',
-                reply_markup: stKb,
-              },
-              token
-            );
-          }
-          return reply.status(200).send({ ok: true });
+          return reply.status(200).send({ok:true});
         }
 
         if (cqId) {
@@ -762,31 +731,32 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           return reply.status(200).send({ ok: true });
         }
 
-        if (/^\/status(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {
-          const [statusText, statusKeyboard] = publicServerStatus(0, Math.floor(context.now() - context.startTime));
+        const statusCommand=text.match(/^\/status(?:@(\w+))?(?:\s+refresh)?\s*$/i);
+        if(statusCommand&&typeof chatId==='number'&&Number.isSafeInteger(chatId)&&chatId!==0){
+          if(statusCommand[1]&&statusCommand[1].toLowerCase()!==botHandle)return reply.status(200).send({ok:true});
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          const [statusText,statusKeyboard]=statusCard();
+          const topic=telegramMessage.message_thread_id;
           await sendCommand({
-            chat_id: chatId,
-            text: statusText,
-            parse_mode: 'HTML',
-            reply_markup: statusKeyboard,
+            chat_id:chatId,...(typeof topic==='number'&&Number.isSafeInteger(topic)&&topic>0?{message_thread_id:topic}:{}),
+            text:statusText,reply_markup:statusKeyboard,link_preview_options:{is_disabled:true},
           });
-          return reply.status(200).send({ ok: true });
+          return reply.status(200).send({ok:true});
         }
 
         if (/^\/(?:admin|server|triage)(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {
-          const groupAdmin = chat
-            ? await isChatAdmin(context.telegramApi, chat, sender, token, telegramMessage)
-            : false;
-          if (!canAccessAdminTools(sender, chat, groupAdmin, context.config.TELEGRAM_DEPLOY_OWNER_ID)) {
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          const officer=context.config.TELEGRAM_DEPLOY_OWNER_ID??context.config.TELEGRAM_ISSUE_OPERATOR_ID;
+          if(telegramMessage.sender_chat||!canAccessAdminTools(sender,chat,officer)){
             await sendCommand({
               chat_id: chatId,
-              text: '🔒 Access Denied: Server triage and administrative diagnostics are restricted to @dutchiono.',
+              text: 'Access Denied: Server diagnostics are available only in the configured operator’s private chat.',
             });
             return reply.status(200).send({ ok: true });
           }
           await sendCommand({
             chat_id: chatId,
-            text: adminServerTriage(context.db, 0, Math.floor(context.now() - context.startTime)),
+            text: adminServerTriage(context.db, Math.floor(context.now() - context.startTime)),
             parse_mode: 'HTML',
           });
           return reply.status(200).send({ ok: true });
@@ -800,7 +770,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         }
 
         if ((kind === 'message' || kind === 'mention') && chatId !== null && chatId !== undefined) {
-          remember(chatId, telegramMessage);
+          if(secret)issueWorkflow.remember(telegramMessage);
         }
 
         if (kind === 'start' && chatId !== null && chatId !== undefined) {
@@ -818,15 +788,13 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         }
 
         if (kind === 'issue' && chatId !== null && chatId !== undefined) {
-          const replied = telegramMessage.reply_to_message;
-          if (replied && typeof replied === 'object') remember(chatId, replied as Record<string, unknown>);
-          const inlineDescription = text.replace(/^\/issue(?:@\w+)?\s*/i, '').trim();
-          const entry = chatMessage({ message: replied });
-          await fileIssueFromChat(chatId, chat, token, inlineDescription, entry);
-          return reply.status(200).send({ ok: true });
+          if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
+          await issueWorkflow.draft(telegramMessage,issueIo(token));
+          return reply.status(200).send({ok:true});
         }
 
-        if (kind === 'mention' && chatId !== null && chatId !== undefined) {
+        const aiPrompt = telegramAiPrompt(text, botHandle);
+        if ((kind === 'mention' || aiPrompt !== null) && chatId !== null && chatId !== undefined) {
           context.rateLimiter.limit(`tg-mention:${String(chatId)}`, 30, 3600, context.now());
           let answer: string;
           const briefing = telegramUpdateBriefingRequest(text, context.config.TELEGRAM_BOT_USERNAME);
@@ -851,20 +819,21 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
               Math.floor(context.now())
             );
           } else {
-            try {
-              answer = await generateTelegramReply(
-                history(chatId),
-                context.config.GEMINI_API_KEY || context.config.GOOGLE_API_KEY,
-                context.config.GEMINI_MODEL
-              );
-            } catch (error) {
-              console.error('TinyFrens Telegram AI chat failed', { reason: error instanceof Error ? error.message : 'unknown error' });
-              answer = 'AI chat is unavailable right now. /help, /game, /show, and /status still work.';
+            if (aiPrompt === null || sender.is_bot || telegramMessage.sender_chat || telegramMessage.forward_origin ||
+                telegramMessage.forward_from || telegramMessage.forward_from_chat || telegramMessage.is_automatic_forward) {
+              return reply.status(200).send({ ok: true });
             }
+            if (!secret) return reply.status(503).send({error:'Telegram webhook secret is required'});
+            answer = aiPrompt
+              ? (await answerAi(aiPrompt) ?? 'AI chat is unavailable right now. /help, /game, /show, and /status still work.')
+              : 'Use /ask followed by your question. Only that message is sent to an AI provider.';
           }
           await sendCommand({
             chat_id: chatId,
             text: answer,
+            ...(typeof telegramMessage.message_thread_id === 'number'
+              && Number.isSafeInteger(telegramMessage.message_thread_id)
+              && telegramMessage.message_thread_id > 0 ? { message_thread_id: telegramMessage.message_thread_id } : {}),
             ...(helpTopic ? { parse_mode: 'HTML' } : {}),
           });
           return reply.status(200).send({ ok: true });

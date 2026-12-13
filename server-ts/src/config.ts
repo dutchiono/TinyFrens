@@ -29,6 +29,7 @@ export const CONFIG_INVENTORY: ConfigKeyMeta[] = [
 
   // AI
   { key: 'GEMINI_API_KEY', classification: 'secret', description: 'Google Gemini API key for conversational AI' },
+  { key: 'TELEGRAM_OPENROUTER_API_KEY', classification: 'secret', description: 'OpenRouter key for Telegram free models' },
   { key: 'GOOGLE_API_KEY', classification: 'secret', description: 'Alternative alias for Gemini API key' },
   { key: 'GEMINI_MODEL', classification: 'public', description: 'Default Gemini model for Telegram and chat' },
 
@@ -108,6 +109,9 @@ export const CONFIG_INVENTORY: ConfigKeyMeta[] = [
   { key: 'TELEGRAM_MINIAPP_URL', classification: 'public', description: 'Telegram Mini App target URL' },
   { key: 'TELEGRAM_MINIAPP_DEEP_LINK', classification: 'public', description: 'Telegram Mini App deep link URL' },
   { key: 'TELEGRAM_WEBHOOK_SECRET', classification: 'secret', description: 'Secret token validating inbound Telegram webhooks' },
+  { key: 'TELEGRAM_ISSUE_CONTEXT_TOPICS', classification: 'public', description: 'Explicit chat:thread pairs for in-memory Telegram issue analysis' },
+  { key: 'TELEGRAM_ISSUE_OPERATOR_ID', classification: 'optional', description: 'Exact Telegram user ID that manages topic lookback and can file issues; does not grant other admin access' },
+  { key: 'TELEGRAM_ISSUE_REPORTER_IDS', classification: 'public', description: 'Exact Telegram IDs allowed to draft and confirm GitHub issues, in addition to the owner' },
   { key: 'TELEGRAM_ISSUE_HISTORY', classification: 'public', description: 'Max buffered chat messages for issue drafting' },
   { key: 'TELEGRAM_MODERATION', classification: 'public', description: 'Enable Telegram gatekeeper/moderation' },
   { key: 'TELEGRAM_MODERATION_TIMEOUT', classification: 'public', description: 'Challenge verification window in seconds' },
@@ -168,6 +172,7 @@ export const ConfigSchema = z.object({
 
   // AI
   GEMINI_API_KEY: z.string().optional(),
+  TELEGRAM_OPENROUTER_API_KEY: z.string().optional(),
   GOOGLE_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
 
@@ -251,6 +256,12 @@ export const ConfigSchema = z.object({
   TELEGRAM_MINIAPP_URL: z.string().default('https://tinyfrens.lol/web/'),
   TELEGRAM_MINIAPP_DEEP_LINK: z.string().optional(),
   TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
+  TELEGRAM_ISSUE_CONTEXT_TOPICS: z.string().default('').refine(value=>!value.trim()||value.split(',').length<=32&&value.split(',').every(item=>/^-\d{1,16}:\d{1,16}$/.test(item.trim())), 'Use up to 32 exact numeric group:thread pairs (0 for a non-topic group)'),
+  TELEGRAM_ISSUE_OPERATOR_ID: z.preprocess(
+    value => value === '' ? undefined : value,
+    z.string().regex(/^[1-9]\d{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)), 'Use an exact numeric Telegram ID').optional()
+  ),
+  TELEGRAM_ISSUE_REPORTER_IDS: z.string().default('').refine(value=>!value.trim()||value.split(',').length<=24&&value.split(',').every(item=>/^[1-9]\d{0,15}$/.test(item.trim())), 'Use up to 24 exact Telegram user IDs'),
   TELEGRAM_ISSUE_HISTORY: z.coerce.number().int().default(25),
   TELEGRAM_MODERATION: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),
   TELEGRAM_MODERATION_TIMEOUT: z.coerce.number().int().default(180),

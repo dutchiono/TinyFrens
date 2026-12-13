@@ -2,6 +2,11 @@ name: Publish website to server
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'server-ts/**'
+      - 'server/TELEGRAM-*.md'
+      - '.github/workflows/deploy-backend.yml'
+      - '.github/workflows/publish-server.yml'
   workflow_dispatch:
 permissions:
   contents: read
