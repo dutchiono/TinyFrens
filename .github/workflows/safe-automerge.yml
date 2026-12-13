@@ -38,11 +38,16 @@ jobs:
           pr=$(gh api "repos/$REPO/pulls/$PR")
           if ! jq -e --arg repo "$REPO" '
             .state == "open" and .user.login == "dutchiono" and
-            .head.repo.full_name == $repo and .base.ref == "main" and
-            (.draft | not) and (any(.labels[]; .name == "hold-merge") | not)
+             .head.repo.full_name == $repo and .base.ref == "main"
           ' <<< "$pr" > /dev/null; then
-            echo "Only a ready, same-repository owner PR without hold-merge is eligible." >&2
-            exit 1
+            echo "Only an open, same-repository owner PR to main is eligible."
+            exit 0
+          fi
+          if jq -e '.draft or any(.labels[]; .name == "hold-merge")' <<< "$pr" > /dev/null; then
+            if jq -e '.auto_merge != null' <<< "$pr" > /dev/null; then
+              gh pr merge "$PR" --repo "$REPO" --disable-auto
+            fi
+            exit 0
           fi
           sha=$(jq -er '.head.sha | select(test("^[0-9a-f]{40}$"))' <<< "$pr")
           gh pr merge "$PR" --repo "$REPO" --squash --auto --match-head-commit "$sha"

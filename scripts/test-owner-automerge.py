@@ -21,29 +21,19 @@ class OwnerAutoMergeTests(unittest.TestCase):
         script = WORKFLOW.read_text().split('        run: |\n', 1)[1]
         script = '\n'.join(line[10:] for line in script.splitlines())
         pr = {'state': 'open', 'user': {'login': 'dutchiono'},
-              'head': {'repo': {'full_name': 'dutchiono/TinyFrens'}, 'sha': 'current-head'},
+              'head': {'repo': {'full_name': 'dutchiono/TinyFrens'}, 'sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'},
               'base': {'ref': 'main'}, 'draft': False, 'labels': [], 'auto_merge': None}
         pr.update(changes)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            merged = dict(pr, state='closed', merged=True)
             (root / 'response.json').write_text(json.dumps(pr))
-            (root / 'merged.json').write_text(json.dumps(merged))
             (root / 'mock.py').write_text('''import json, os, sys
 from pathlib import Path
 root = Path(os.environ['MOCK_ROOT'])
 with (root/'calls.jsonl').open('a') as log: log.write(json.dumps(sys.argv[1:])+'\\n')
 if sys.argv[1:] == ['api', 'repos/dutchiono/TinyFrens/pulls/42']:
-    count_file = root/'api-count'
-    count = int(count_file.read_text()) if count_file.exists() else 0
-    count_file.write_text(str(count + 1))
-    print((root/('response.json' if count == 0 else 'merged.json')).read_text())
+    print((root/'response.json').read_text())
 elif sys.argv[1:3] == ['pr', 'merge']:
-    pass
-elif sys.argv[1:] in (
-    ['workflow', 'run', 'publish-server.yml', '--repo', 'dutchiono/TinyFrens', '--ref', 'main'],
-    ['workflow', 'run', 'deploy-backend.yml', '--repo', 'dutchiono/TinyFrens', '--ref', 'main'],
-):
     pass
 else:
     raise SystemExit('Unexpected GitHub operation')
@@ -60,12 +50,15 @@ else:
     def test_owner_requests_squash_auto_merge_for_current_head(self):
         calls = self.run_policy()
         self.assertEqual(calls[1], ['pr', 'merge', '42', '--repo', 'dutchiono/TinyFrens',
-                                  '--squash', '--auto', '--match-head-commit', 'current-head'])
-        self.assertEqual(calls[-2], ['workflow', 'run', 'publish-server.yml', '--repo',
-                                    'dutchiono/TinyFrens', '--ref', 'main'])
-        self.assertEqual(calls[-1], ['workflow', 'run', 'deploy-backend.yml', '--repo',
-                                    'dutchiono/TinyFrens', '--ref', 'main'])
-        self.assertEqual(len(calls), 5)
+                                  '--squash', '--auto', '--match-head-commit', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])
+        self.assertEqual(len(calls), 2)
+
+    def test_workflow_is_explicit_and_has_no_automatic_deployment(self):
+        text = WORKFLOW.read_text()
+        self.assertIn('workflow_dispatch:', text)
+        self.assertNotIn('pull_request_target:', text)
+        self.assertNotIn('actions: write', text)
+        self.assertNotIn('gh workflow run', text)
 
     def test_other_author_is_not_merged(self):
         self.assertEqual(len(self.run_policy(user={'login': 'someone-else'})), 1)
