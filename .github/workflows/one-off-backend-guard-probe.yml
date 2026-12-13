@@ -1,0 +1,20 @@
+name: One-off backend guard probe
+on:
+  pull_request:
+    branches: ['dot/backend-guard-probe-base-20261213']
+    types: [opened, synchronize]
+    paths: ['.github/workflows/one-off-backend-guard-probe.yml']
+permissions: {}
+jobs:
+  guard-disabled:
+    if: ${{ github.head_ref == 'dot/backend-guard-probe-20261213' && vars.TF_BACKEND_AUTODEPLOY_APPROVED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: ':'
+  guard-enabled:
+    if: ${{ github.head_ref == 'dot/backend-guard-probe-20261213' && vars.TF_BACKEND_AUTODEPLOY_APPROVED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: 'exit 1'
