@@ -22,6 +22,7 @@ import {
   TG_API,
 } from '../integrations/telegram.js';
 import { createTelegramAi, telegramAiPrompt } from '../integrations/telegram-ai.js';
+import { telegramOwnerSetup } from '../integrations/telegram-setup.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
 import { isMegaCruiseIssueTopic, MEGA_CRUISE_REPO, parseMegaCruiseIssueTopics, verifyMegaCruiseIssueAdmin } from '../domain/telegram-mega-issue.js';
@@ -203,6 +204,26 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
 
       const update = request.body;
       if (!update || typeof update !== 'object') {
+        return reply.status(200).send({ ok: true });
+      }
+
+      const setup = telegramOwnerSetup(update, {
+        auth: Boolean(secret),
+        botHandle,
+        ownerId: context.config.TELEGRAM_DEPLOY_OWNER_ID,
+        configuration: () => ({
+          geminiKeyLoaded: Boolean((context.config.GEMINI_API_KEY || context.config.GOOGLE_API_KEY)?.trim()),
+          geminiModelAccepted: /^[a-z0-9-]{1,100}$/i.test(context.config.GEMINI_MODEL),
+          openrouterKeyLoaded: Boolean(context.config.TELEGRAM_OPENROUTER_API_KEY?.trim()),
+        }),
+      });
+      if (setup.handled) {
+        if (setup.message) {
+          try { context.rateLimiter.limit('tg-owner-setup', 12, 60, context.now()); }
+          catch { return reply.status(200).send({ ok: true }); }
+          try { await context.telegramApi.call('sendMessage', setup.message, token); }
+          catch { return reply.status(502).send({ error: 'Setup reply temporarily unavailable' }); }
+        }
         return reply.status(200).send({ ok: true });
       }
 
