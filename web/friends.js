@@ -8,6 +8,25 @@
  const notifiedRequests=new Set();
  const listeners=new Set();
  const storage='tinyfrens-live-server';
+ const resetProfile=button('Create new online profile',async()=>{
+  if(endpoint!=='https://tinyfrens.miono.live'||!identity||ws||resetProfile.hidden)return;
+  if(!window.confirm('Create a new online friend code? Your local fren and care progress stay on this device. Old online friendships do not carry over.'))return;
+  const previous=identity,target=endpoint,gen=generation;
+  resetProfile.disabled=true;
+  try{
+   const fresh=await register();
+   if(gen!==generation||target!==endpoint||previous!==identity)return;
+   if(!/^[a-f0-9]{32}$/.test(fresh.id||'')||!/^[-_A-Za-z0-9]{40,100}$/.test(fresh.token||'')||!/^[-A-Z2-9]{8}$/.test(fresh.code||''))throw Error('The server returned an invalid profile.');
+   const archived='tinyfrens-previous-device:'+target;
+   if(!localStorage.getItem(archived))localStorage.setItem(archived,JSON.stringify(previous));
+   localStorage.setItem('tinyfrens-device:'+target,JSON.stringify(fresh));
+   identity=fresh;resetProfile.hidden=true;
+   window.dispatchEvent(new Event('tinyfrens-identity-ready'));connect();
+  }catch{status('Could not create a new online profile. Your old connection and local save are unchanged.');}
+  finally{resetProfile.disabled=false;}
+ });
+ resetProfile.hidden=true;
+ $('friendsStatus').after(resetProfile);
  function status(text){$('friendsStatus').textContent=text;$('serverStatus').textContent=text;}
  function send(data){if(ws?.readyState!==WebSocket.OPEN){status('Not connected. Try again when you’re online.');return false;}ws.send(JSON.stringify(data));return true;}
  function nativeNotify(title,text){if(native&&typeof PetAndroid.notify==='function'){try{PetAndroid.notify(title,text);}catch{}}}
@@ -17,6 +36,7 @@
  function endBattle(){battle=null;$('liveBattle')?.remove();$('battleRequests')?.replaceChildren();if(window.PetAndroid&&typeof window.PetAndroid.endBattle==='function'){try{window.PetAndroid.endBattle();}catch{}}}
  function button(text,handler,secondary=false){const b=document.createElement('button');b.textContent=text;b.className=secondary?'secondary':'';b.onclick=handler;return b;}
  function drawState(data){
+  resetProfile.hidden=true;
   $('myFriendCode').value=data.self.code.slice(0,4)+'-'+data.self.code.slice(4);$('copyFriendCode').disabled=false;$('addFriendButton').disabled=false;
   const requests=$('friendRequests');requests.replaceChildren();
   for(const f of data.requests){if(!notifiedRequests.has(f.id)){notifiedRequests.add(f.id);nativeNotify('TinyFrens friend request',f.pet.name+' wants to be friends.')}const card=document.createElement('div');card.className='friend-card';const p=document.createElement('p');p.textContent=f.pet.name+' wants to be friends.';card.append(p,button('Accept',()=>send({type:'friend-answer',id:f.id,accept:true})),button('Not now',()=>send({type:'friend-answer',id:f.id,accept:false}),true));requests.append(card);}
@@ -119,13 +139,13 @@
    const deadline=setTimeout(()=>{if(socket!==ws)return;ws=null;socket.close();status('Connection timed out. Retrying…');if(enabled)schedule();},20000);
    socket.onopen=()=>{if(socket!==ws)return;socket.send(JSON.stringify({type:'auth',token:identity.token}));};
    socket.onmessage=e=>{if(socket!==ws)return;try{const data=JSON.parse(e.data);if(data.type==='state'){clearTimeout(deadline);delay=1000;}message(data);}catch{status('Server response wasn’t understood.');}};
-   socket.onclose=e=>{clearTimeout(deadline);if(socket!==ws)return;ws=null;endVisit();endBattle();$('addFriendButton').disabled=true;for(const b of $('friendList').querySelectorAll('button'))b.disabled=true;status(e.code===4003?'Device connection expired. Reconnect in Settings.':'Disconnected. Reconnecting when possible.');if(enabled&&e.code!==4003&&e.code!==4001)schedule();};
+   socket.onclose=e=>{clearTimeout(deadline);if(socket!==ws)return;ws=null;endVisit();endBattle();$('addFriendButton').disabled=true;for(const b of $('friendList').querySelectorAll('button'))b.disabled=true;const resetAvailable=e.code===4003&&endpoint==='https://tinyfrens.miono.live';resetProfile.hidden=!resetAvailable;status(resetAvailable?'This online profile was on the old relay. Create a new online profile to reconnect. Your local fren stays.':e.code===4003?'Device connection expired. Reconnect in Settings.':'Disconnected. Reconnecting when possible.');if(enabled&&e.code!==4003&&e.code!==4001)schedule();};
    socket.onerror=()=>status('Can’t reach the server yet. Your fren is still here.');
   }catch(e){if(gen!==generation)return;status(e.message||'Couldn’t connect.');if(enabled)schedule();}
  }
  function schedule(){clearTimeout(retry);retry=setTimeout(()=>{if(enabled)connect();},delay);delay=Math.min(30000,delay*2);}
- $('connectFriends').onclick=()=>{try{endpoint=normalize($('friendsServer').value);localStorage.setItem(storage,endpoint);identity=JSON.parse(localStorage.getItem('tinyfrens-device:'+endpoint)||'null');enabled=true;connect();}catch(e){status(e.message);}};
- $('disconnectFriends').onclick=()=>{enabled=false;++generation;clearTimeout(retry);const old=ws;ws=null;old?.close();endVisit();endBattle();localStorage.removeItem(storage);$('friendList').replaceChildren();$('friendRequests').replaceChildren();$('myFriendCode').value='';$('copyFriendCode').disabled=true;$('addFriendButton').disabled=true;status('Disconnected. Your saved friend code stays on this phone.');};
+ $('connectFriends').onclick=()=>{try{resetProfile.hidden=true;endpoint=normalize($('friendsServer').value);localStorage.setItem(storage,endpoint);identity=JSON.parse(localStorage.getItem('tinyfrens-device:'+endpoint)||'null');enabled=true;connect();}catch(e){status(e.message);}};
+ $('disconnectFriends').onclick=()=>{resetProfile.hidden=true;enabled=false;++generation;clearTimeout(retry);const old=ws;ws=null;old?.close();endVisit();endBattle();localStorage.removeItem(storage);$('friendList').replaceChildren();$('friendRequests').replaceChildren();$('myFriendCode').value='';$('copyFriendCode').disabled=true;$('addFriendButton').disabled=true;status('Disconnected. Your saved friend code stays on this phone.');};
  $('addFriendForm').onsubmit=e=>{e.preventDefault();const code=$('friendCodeInput').value.replace(/[-\s]/g,'').toUpperCase();if(!/^[A-HJ-NP-Z2-9]{8}$/.test(code)){status('Check the eight letters and numbers in your friend’s code.');return;}if(send({type:'friend-request',code}))$('friendCodeInput').value='';};
  $('copyFriendCode').onclick=async()=>{try{await navigator.clipboard.writeText($('myFriendCode').value);status('Code copied. Send it to someone you know.');}catch{$('myFriendCode').focus();$('myFriendCode').select();status('Select and copy your code above.');}};
  window.addEventListener('pet-profile-changed',()=>{clearTimeout(profileTimer);profileTimer=setTimeout(sync,200);});window.addEventListener('online',()=>{if(enabled&&!ws)connect();});document.addEventListener('visibilitychange',()=>{if(!document.hidden&&enabled){if(!ws)connect();else sync();}});

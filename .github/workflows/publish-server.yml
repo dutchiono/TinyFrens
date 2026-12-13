@@ -89,6 +89,17 @@ jobs:
       - name: Build public artifact
         if: steps.needed.outputs.publish == 'true'
         run: node scripts/build-site.mjs
+      - name: Inspect game assets and run static game fixtures before packaging
+        if: steps.needed.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/test-snack-catch.cjs
+          node scripts/test-fren-hop.cjs
+          node scripts/test-game-players.cjs
+          node scripts/test-robot-care.cjs
+          node scripts/test-friends-profile-recovery.mjs dist/web/friends.js
+          python3 -B scripts/verify-tinyfrens-game-static.py dist
       - name: Package website
         if: steps.needed.outputs.publish == 'true'
         run: tar -czf "$RUNNER_TEMP/website.tar.gz" -C dist .
