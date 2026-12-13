@@ -4,7 +4,8 @@ type Data=Record<string,unknown>;
 type Scope={chatId:number;threadId:number};
 type Preview={repo:string;title:string;body:string};
 type Evidence={id:number;author:number;at:number;text:string;bytes:number};
-type Draft=Preview & Scope & {senderId:number;previewId:number;expires:number};
+type Draft=Preview & Scope & {senderId:number;previewId:number;expires:number;usesContext:boolean};
+type EnablePreview=Scope & {id:string;senderId:number;previewId?:number;expires:number};
 type Io={
   send:(scope: Scope,payload: Data)=>Promise<number|undefined>;
   ack:(id:string,text:string)=>Promise<void>;
@@ -42,12 +43,28 @@ export function createTelegramIssueWorkflow(options:{
   handle?:string;
   rate?:(chatId:number)=>void;
   useContext?:(where:Scope)=>boolean;
+  topicSetting?:(where:Scope)=>{enabled:boolean;changedAt:number}|undefined;
+  saveTopicSetting?:(where:Scope,enabled:boolean,changedAt:number)=>void;
   publish:(preview:Preview,scope:Scope)=>Promise<number|undefined>;
+  canPublish?:()=>boolean;
 }){
   const ttl=600; // context.now() is in seconds
   const drafts=new Map<string,Draft>();
   const seen=new Map<string,number>();
   const evidence=new Map<string,Evidence[]>();
+  const enablePreviews=new Map<string,EnablePreview>();
+  const canManage=(sender:Data)=>positive(sender.id)&&sender.is_bot!==true&&String(sender.id)===options.ownerId;
+  const contextState=(where:Scope)=>{
+    const setting=options.topicSetting?.(where);
+    return setting??{enabled:options.useContext?.(where)===true,changedAt:0};
+  };
+  const clearTopic=(where:Scope)=>{
+    const key=sameTopic(where);
+    evidence.delete(key);
+    enablePreviews.delete(key);
+    for(const [id,d] of drafts)
+      if(d.usesContext&&sameTopic(d)===key)drafts.delete(id);
+  };
   const contextTTL=45*60, gap=10*60, topicBytes=24_000, topicCount=32;
   const sameTopic=(where:Scope)=>where.chatId+':'+where.threadId;
   const signal=/\b(?:bug|broken|error|blank|empty|fail(?:ed|s|ing)?|stuck|freeze[sd]?|crash(?:ed|es)?|missing|can't|cannot|won't|doesn.t|not working|not showing)\b/i;
@@ -61,6 +78,7 @@ export function createTelegramIssueWorkflow(options:{
     const time=options.now();
     for(const [id,d] of drafts)if(d.expires<=time)drafts.delete(id);
     for(const [id,at] of seen)if(at<=time)seen.delete(id);
+    for(const [key,p] of enablePreviews)if(p.expires<=time)enablePreviews.delete(key);
     for(const [topic,rows] of evidence){
       const fresh=rows.filter(row=>time-row.at<contextTTL);
       if(!fresh.length)evidence.delete(topic);
@@ -68,7 +86,7 @@ export function createTelegramIssueWorkflow(options:{
     }
   };
   function summarize(where:Scope){
-    if(!options.useContext?.(where))return;
+    if(!contextState(where).enabled)return;
     const history=evidence.get(sameTopic(where))??[];
     const rows=history.filter(row=>options.now()-row.at<contextTTL);
     if(!rows.length)return;
@@ -102,10 +120,12 @@ export function createTelegramIssueWorkflow(options:{
   return {
     remember(m:Data){
       const where=scope(m),from=object(m.from),now=options.now();
-      if(!where||!options.useContext?.(where)||m.sender_chat||from.is_bot===true||!positive(from.id)||!positive(m.message_id))return;
+      if(!where||m.sender_chat||from.is_bot===true||!positive(from.id)||!positive(m.message_id))return;
+      const setting=contextState(where);
+      if(!setting.enabled)return;
       if(typeof m.text!=='string'||/^\s*\//.test(m.text))return;
       const at=positive(m.date)?Math.min(m.date,now):now;
-      if(now-at>=contextTTL)return;
+      if(now-at>=contextTTL||at<=setting.changedAt)return;
       const text=clean(m.text).replace(/\s+/g,' ').slice(0,850);
       if(!text)return;
       prune();
@@ -130,6 +150,46 @@ export function createTelegramIssueWorkflow(options:{
       const expected=(options.handle||'tinyfrensbot').replace(/^@/,'').toLowerCase();
       if(command[1]&&command[1].toLowerCase()!==expected)return;
       const tell=(text:string,extra:Data={})=>io.send(here,{text,reply_to_message_id:m.message_id,...extra});
+      const manage=command[2]?.trim().toLowerCase();
+      if(manage==='enable'||manage==='disable'){
+        if(m.sender_chat||!canManage(sender)){
+          await tell('Only the configured TinyFrens issue operator can change lookback.');
+          return;
+        }
+        if(!options.saveTopicSetting||here.chatId>0||object(m.chat).is_forum===true&&here.threadId===0){
+          await tell('Run this in the exact group topic where you want issue lookback. It cannot be enabled from a DM or an unnamed forum thread.');
+          return;
+        }
+        const key=sameTopic(here);
+        if(manage==='disable'){
+          options.saveTopicSetting(here,false,options.now());
+          clearTopic(here);
+          await tell('Issue lookback is off in this topic. Its buffered context and unposted context drafts were cleared. Explicit text/reply reports still work.');
+          return;
+        }
+        if(contextState(here).enabled){
+          await tell('Issue lookback is already enabled in this topic. Use /issue disable to stop and clear it.');
+          return;
+        }
+        if(enablePreviews.has(key)||enablePreviews.size>=32){
+          await tell('An opt-in is already pending here, or too many are pending. Nothing was changed.');
+          return;
+        }
+        const id=randomUUID();
+        const pending={...here,id,senderId:sender.id as number,expires:options.now()+ttl} as EnablePreview;
+        enablePreviews.set(key,pending);
+        const previewId=await tell(
+          'Enable issue lookback for this topic only? After confirming, TinyFrens will keep up to 45 minutes of new text it sees in this topic in memory, with a size limit. It cannot read old messages. It drafts locally without sending messages to AI. Only a reviewed report you approve is posted to GitHub, where it may be public. Use /issue disable here to stop and clear the buffer. The setting survives a restart, but the message buffer does not.',
+          {reply_markup:{inline_keyboard:[[
+            {text:'Enable in this topic',callback_data:'issue:enable:'+id},
+            {text:'Cancel',callback_data:'issue:cancel-enable:'+id},
+          ]]}},
+        );
+        if(enablePreviews.get(key)!==pending)return;
+        if(positive(previewId))pending.previewId=previewId;
+        else enablePreviews.delete(key);
+        return;
+      }
       if(m.sender_chat||!isReporter(sender)){
         await tell('Only the configured issue reporter can file from Telegram. Ask them to quote the relevant details.');
         return;
@@ -147,6 +207,7 @@ export function createTelegramIssueWorkflow(options:{
       const quote=there?.chatId===here.chatId&&there.threadId===here.threadId&&positive(replied.message_id)&&
           object(replied.from).is_bot!==true&&!replied.sender_chat
         ? clean(replied.text??replied.caption) : '';
+      const contextBefore=contextState(here);
       const derived=!report&&(!quote||useRecent)?summarize(here):undefined;
       if(!report&&!quote&&!derived){
         await tell('I couldn’t identify an issue in this topic’s recent discussion. Write /issue followed by what happened, or reply /issue to the relevant message. Nothing has been posted.');
@@ -171,6 +232,10 @@ export function createTelegramIssueWorkflow(options:{
       const title=('Report: '+(derived?.observed||report||quote).replace(/\s+/g,' ')).slice(0,100);
       const body=derived?.body??('## What happened\n\n'+text);
       const provenance=derived?'I extracted possible evidence locally from this topic; check that it belongs together.':'Only your selected text or reply was used.';
+      if(options.canPublish?.()===false){
+        await tell('Preview only: GitHub posting is not connected. '+provenance+' Nothing was posted.\n\nTITLE: '+title+'\n\n'+body);
+        return;
+      }
       const id=randomUUID();
       const previewId=await tell(
         'Review this exact issue for '+repo+'. It may be public. '+provenance+' No AI service was called. Only the requester can post it.\n\nTITLE: '+title+'\n\n'+body,
@@ -180,13 +245,33 @@ export function createTelegramIssueWorkflow(options:{
         ]]}},
       );
       if(!positive(previewId)||!positive(sender.id))return;
-      drafts.set(id,{...here,senderId:sender.id,previewId,expires:options.now()+ttl,repo,title,body});
+      const after=contextState(here);
+      if(derived&&(!after.enabled||after.changedAt!==contextBefore.changedAt))return;
+      drafts.set(id,{...here,senderId:sender.id,previewId,expires:options.now()+ttl,repo,title,body,usesContext:Boolean(derived)});
     },
     async callback(query:Data,io:Io){
       prune();
-      const match=String(query.data??'').match(/^issue:(post|drop):([a-f0-9-]{36})$/);
+      const match=String(query.data??'').match(/^issue:(post|drop|enable|cancel-enable):([a-f0-9-]{36})$/);
       if(!match||typeof query.id!=='string'||!query.id)return;
       const m=object(query.message),sender=object(query.from),here=scope(m);
+      if(match[1]==='enable'||match[1]==='cancel-enable'){
+        const pending=here?enablePreviews.get(sameTopic(here)):undefined;
+        if(!here||!pending||pending.id!==match[2]||!canManage(sender)||pending.senderId!==sender.id||
+            !positive(pending.previewId)||pending.previewId!==m.message_id){
+          await io.ack(query.id,'This opt-in isn’t yours or has expired.');
+          return;
+        }
+        enablePreviews.delete(sameTopic(here));
+        if(match[1]==='cancel-enable'){
+          await io.ack(query.id,'Nothing changed.');
+          return;
+        }
+        if(!options.saveTopicSetting)return;
+        options.saveTopicSetting(here,true,options.now());
+        await io.ack(query.id,'Issue lookback is enabled in this topic.');
+        await io.send(here,{text:'Issue lookback is on here. It starts with new messages only. Use /issue for a preview or /issue disable to stop and clear it.'});
+        return;
+      }
       const draft=drafts.get(match[2]);
       if(!here||!draft||!isReporter(sender)||draft.senderId!==sender.id||
           draft.chatId!==here.chatId||draft.threadId!==here.threadId||draft.previewId!==m.message_id){

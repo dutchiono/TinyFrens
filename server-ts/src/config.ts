@@ -109,6 +109,7 @@ export const CONFIG_INVENTORY: ConfigKeyMeta[] = [
   { key: 'TELEGRAM_MINIAPP_DEEP_LINK', classification: 'public', description: 'Telegram Mini App deep link URL' },
   { key: 'TELEGRAM_WEBHOOK_SECRET', classification: 'secret', description: 'Secret token validating inbound Telegram webhooks' },
   { key: 'TELEGRAM_ISSUE_CONTEXT_TOPICS', classification: 'public', description: 'Explicit chat:thread pairs for in-memory Telegram issue analysis' },
+  { key: 'TELEGRAM_ISSUE_OPERATOR_ID', classification: 'optional', description: 'Exact Telegram user ID that manages topic lookback and can file issues; does not grant other admin access' },
   { key: 'TELEGRAM_ISSUE_REPORTER_IDS', classification: 'public', description: 'Exact Telegram IDs allowed to draft and confirm GitHub issues, in addition to the owner' },
   { key: 'TELEGRAM_ISSUE_HISTORY', classification: 'public', description: 'Max buffered chat messages for issue drafting' },
   { key: 'TELEGRAM_MODERATION', classification: 'public', description: 'Enable Telegram gatekeeper/moderation' },
@@ -254,6 +255,10 @@ export const ConfigSchema = z.object({
   TELEGRAM_MINIAPP_DEEP_LINK: z.string().optional(),
   TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
   TELEGRAM_ISSUE_CONTEXT_TOPICS: z.string().default('').refine(value=>!value.trim()||value.split(',').length<=32&&value.split(',').every(item=>/^-\d{1,16}:\d{1,16}$/.test(item.trim())), 'Use up to 32 exact numeric group:thread pairs (0 for a non-topic group)'),
+  TELEGRAM_ISSUE_OPERATOR_ID: z.preprocess(
+    value => value === '' ? undefined : value,
+    z.string().regex(/^[1-9]\d{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)), 'Use an exact numeric Telegram ID').optional()
+  ),
   TELEGRAM_ISSUE_REPORTER_IDS: z.string().default('').refine(value=>!value.trim()||value.split(',').length<=24&&value.split(',').every(item=>/^[1-9]\d{0,15}$/.test(item.trim())), 'Use up to 24 exact Telegram user IDs'),
   TELEGRAM_ISSUE_HISTORY: z.coerce.number().int().default(25),
   TELEGRAM_MODERATION: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),

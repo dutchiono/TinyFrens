@@ -9,3 +9,10 @@ Filing requires a configured Telegram webhook secret. The exact TELEGRAM_DEPLOY_
 Only the same Telegram requester can approve the exact preview from its original chat/topic. Drafts expire in ten minutes and are lost on restart. GitHub receives one create request per approval. When delivery is uncertain, check GitHub before trying again. Existing issue-to-chat notification mapping stays internal for non-topic groups; forum-topic drafts are not subscribed to group-root notifications because the existing mapping cannot store topic IDs. No chat ID, user identity, transcript footer, or topic metadata is inserted into the GitHub body.
 
 This changes only Telegram issue filing. Existing Discord and Telegram mention behavior, including the independent legacy mention history buffer, are unchanged.
+
+
+### Enable directly from Telegram
+
+In the exact group or forum topic, the configured issue operator types /issue enable, reviews the notice, and taps **Enable in this topic**. The same operator must tap the exact notice within ten minutes. Nothing from before opt-in is intentionally replayed or loaded. Repeat per topic; no links, guessed IDs or group-wide enablement are needed. Use /issue disable in that same topic to stop, discard its buffered context and any unposted context-derived drafts, and cancel a pending opt-in. Disabling overrides any environment default for that exact topic. Operator policy (topic IDs, enabled/disabled state and change time) survives restarting the relay via a small additive SQLite table. Chat text is not stored in that table; restart clears the in-memory evidence and pending confirmations.
+
+Set TELEGRAM_ISSUE_OPERATOR_ID to the exact numeric Telegram ID allowed to enable/disable lookback and file reports. This does not grant deployment, triage, or game-admin rights. If unset, the already-configured TELEGRAM_DEPLOY_OWNER_ID retains this issue-operator role. Additional IDs listed in TELEGRAM_ISSUE_REPORTER_IDS can file reports but cannot enable or disable lookback.

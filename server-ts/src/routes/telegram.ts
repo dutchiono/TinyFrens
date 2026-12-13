@@ -109,10 +109,13 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
 
   const issueWorkflow=createTelegramIssueWorkflow({
     now:context.now,
-    ownerId:context.config.TELEGRAM_DEPLOY_OWNER_ID,
+    ownerId:context.config.TELEGRAM_ISSUE_OPERATOR_ID??context.config.TELEGRAM_DEPLOY_OWNER_ID,
     reporterIds:context.config.TELEGRAM_ISSUE_REPORTER_IDS.split(',').map(value=>value.trim()).filter(Boolean),
     handle:context.config.TELEGRAM_BOT_USERNAME,
     repo:()=>context.config.GITHUB_REPO,
+    canPublish:()=>Boolean(context.config.GITHUB_TOKEN||(context.config.GITHUB_APP_ID&&context.config.GITHUB_APP_PRIVATE_KEY_PATH&&context.config.GITHUB_APP_INSTALLATION_ID)),
+    topicSetting:where=>context.repos.telegram.getIssueContextTopic(String(where.chatId),where.threadId),
+    saveTopicSetting:(where,enabled,changedAt)=>context.repos.telegram.setIssueContextTopic(String(where.chatId),where.threadId,enabled,changedAt),
     useContext:where=>context.config.TELEGRAM_ISSUE_CONTEXT_TOPICS
       .split(',').map(value=>value.trim()).includes(`${where.chatId}:${where.threadId}`),
     rate:chatId=>context.rateLimiter.limit(`tg-issue:${chatId}`,5,3600,context.now()),

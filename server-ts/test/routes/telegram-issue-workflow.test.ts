@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { createTelegramIssueWorkflow } from '../../src/domain/telegram-issue-workflow.js';
 
-function fixture({owner='5',published=true,reporterIds=[]}:{owner?:string;published?:boolean;reporterIds?:string[]}={}){
+function fixture({owner='5',published=true,reporterIds=[],canPublish=true}:{owner?:string;published?:boolean;reporterIds?:string[];canPublish?:boolean}={}){
   const sent:Array<Record<string,unknown>>=[],acks:Array<string>=[],posts:Array<Record<string,unknown>>=[];
   let t=1000,repo='dutchiono/TinyFrens';
   const chat={id:-123,type:'supergroup'};
   const workflow=createTelegramIssueWorkflow({
-    now:()=>t,ownerId:owner,reporterIds,repo:()=>repo,
+    now:()=>t,ownerId:owner,reporterIds,repo:()=>repo,canPublish:()=>canPublish,
     useContext:where=>where.chatId===-123&&where.threadId===42,
     async publish(data){posts.push(data);return published?77:undefined;},
   });
@@ -80,6 +80,14 @@ test('explicit reporter can file without granting others approval over their dra
   assert.equal(a.posts.length,0);
   await a.tap(a.button(0),{},12);
   assert.equal(a.posts.length,1);
+});
+test('missing GitHub credentials allow a preview without exposing a Post button',async()=>{
+  const a=fixture({canPublish:false});
+  await a.report('/issue Cabin inventory is blank');
+  assert.match(String(a.sent[0].text),/Preview only: GitHub posting is not connected/);
+  assert.match(String(a.sent[0].text),/Cabin inventory is blank/);
+  assert.equal(a.sent[0].reply_markup,undefined);
+  assert.deepEqual(a.posts,[]);
 });
 test('discard, expiry, destination change and deduplicated source prevent accidental submission',async()=>{
   for(const mode of ['discard','expire','destination']){

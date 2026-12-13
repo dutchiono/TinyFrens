@@ -344,6 +344,7 @@ export function telegramHelpText(topic: TelegramHelpTopic): string {
     '/progress — Website, Telegram, Discord, and backend updates.',
     '/status — Server status.',
     '/issue — Approved reporters can preview a report from recent topic context, written details or one selected reply.',
+    '/issue enable or /issue disable — The configured owner can change lookback in this exact topic.',
     '/myid — Your Telegram numeric user ID (DM only).',
     '',
     '<b>🔐 Group admins</b>',
