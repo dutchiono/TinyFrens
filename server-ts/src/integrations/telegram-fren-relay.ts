@@ -5,13 +5,14 @@ type Bag=Record<string,unknown>;
 type Sender=(method:string,payload:Bag)=>Promise<unknown>;
 export interface FrenRelayHostOptions {
   topics: readonly { chatId:number; threadId:number }[];
+  topicEnrollment?:true;
   create(options:{ readonly handle:string; readonly telegram:Sender }):(update:unknown)=>Promise<boolean>;
 }
 type Scope={id:number;chat:number;thread:number;callback?:string};
 const bag=(value:unknown):Bag|undefined=>value&&typeof value==='object'&&!Array.isArray(value)?value as Bag:undefined;
 const isInt=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value);
 const forwarded=(m:Bag)=>Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.sender_chat||m.is_automatic_forward);
-const command=/^\/(ask|status|setup|issue|start)(?:@(\w{5,32}))?(?:\s+([\s\S]*))?$/i;
+const command=/^\/(ask|status|help|fren|setup|issue|start)(?:@(\w{5,32}))?(?:\s+([\s\S]*))?$/i;
 
 export function createFrenRelayHost(options:FrenRelayHostOptions,deps:{
   api:TelegramBotApi;token:string;secret:string;handle:string;ownerId?:string;now:()=>number;warn:()=>void;
@@ -43,7 +44,8 @@ export function createFrenRelayHost(options:FrenRelayHostOptions,deps:{
     }
     if(c){
       if(typeof c.id!=='string'||c.id.length<1||c.id.length>128||typeof c.data!=='string')return;
-      if(dm?!/^fren:setup:[a-zA-Z0-9:_-]{1,48}$/.test(c.data):!/^fren:(?:post|drop):[a-f0-9-]{36}$/.test(c.data))return;
+      const enroll=options.topicEnrollment===true&&!dm&&chat.is_forum===true&&thread>0&&String(who.id)===deps.ownerId&&/^fren:enroll:[a-f0-9-]{36}$/.test(c.data);
+      if(!enroll && (dm?!/^fren:setup:[a-zA-Z0-9:_-]{1,48}$/.test(c.data):!/^fren:(?:post|drop):[a-f0-9-]{36}$/.test(c.data)))return;
       return {id:u.update_id,chat:chat.id,thread,callback:c.id};
     }
     const text=typeof m.text==='string'?m.text.trim():'';
@@ -52,6 +54,9 @@ export function createFrenRelayHost(options:FrenRelayHostOptions,deps:{
     if(suffix&&suffix!==target)return;
     if(dm){
       if(!(name==='setup'||(name==='start'&&arg==='setup')))return;
+    }else if(name==='fren'||name==='help'){
+      if(options.topicEnrollment!==true||chat.is_forum!==true||thread<=0)return;
+      if(name==='fren'&&(String(who.id)!==deps.ownerId||!/^(enable|disable)$/i.test(arg)))return;
     }else if(name==='issue'){
       const first=arg.split(/\s+/,1)[0].toLowerCase();
       if(!first||first==='enable'||first==='disable')return;

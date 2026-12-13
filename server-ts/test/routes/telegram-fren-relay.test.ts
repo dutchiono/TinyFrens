@@ -12,9 +12,9 @@ const dm={id:OWNER,type:'private'},group={id:CHAT,type:'supergroup',is_forum:tru
 type Bag=Record<string,unknown>;
 type Dispatch=ReturnType<FrenRelayHostOptions['create']>;
 type Bind=Parameters<FrenRelayHostOptions['create']>[0];
-type Options={withAuth?:boolean;injected?:boolean;act?:(bind:Bind,update:Bag)=>Promise<boolean>;blocked?:ReadonlySet<number>;fail?:boolean};
+type Options={enrollment?:boolean;withAuth?:boolean;injected?:boolean;act?:(bind:Bind,update:Bag)=>Promise<boolean>;blocked?:ReadonlySet<number>;fail?:boolean};
 
-async function fixture({withAuth=true,injected=true,act,blocked=new Set(),fail=false}:Options={}){
+async function fixture({enrollment=false,withAuth=true,injected=true,act,blocked=new Set(),fail=false}:Options={}){
   const db=createDbConnection(':memory:');runMigrations(db);
   const sends:Array<{method:string;payload:Bag;token:string}>=[], offered:number[]=[],moderation:number[]=[];
   let bound=0;let adapter:Bind|undefined;
@@ -32,6 +32,7 @@ async function fixture({withAuth=true,injected=true,act,blocked=new Set(),fail=f
   };
   const frenRelay:FrenRelayHostOptions={
     topics:[{chatId:CHAT,threadId:TOPIC}],
+    ...(enrollment?{topicEnrollment:true}:{}),
     create(bind):Dispatch{
       adapter=bind;bound++;
       assert.deepEqual(Object.keys(bind).sort(),['handle','telegram']);
@@ -109,4 +110,19 @@ test('default and missing webhook auth never instantiate a Fren dispatcher',asyn
     await f.inject(1,'/setup',{chat:dm});
     assert.deepEqual(f.offered,[]);
   }
+});
+
+test('existing owner enrollment and assistant /help are separately injected exact-topic candidates',async t=>{
+  const f=await fixture({enrollment:true,act:async()=>true});t.after(f.close);
+  assert.equal((await f.inject(1,'/fren enable',{header:'wrong'})).statusCode,403);
+  await f.inject(2,'/fren enable',{sender:102});
+  await f.inject(3,'/fren enable',{thread:45});
+  await f.inject(4,'/fren enable',{extra:{sender_chat:group}});
+  await f.inject(5,'/fren@TinyFrensBot enable');
+  await f.inject(6,'/help@TinyFrensBot');
+  await f.inject(7,'/fren disable');
+  assert.deepEqual(f.offered,[5,6,7]);
+  const off=await fixture({act:async()=>true});t.after(off.close);
+  await off.inject(8,'/fren enable');
+  assert.deepEqual(off.offered,[]);
 });
