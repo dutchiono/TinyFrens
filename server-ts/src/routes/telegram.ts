@@ -23,6 +23,7 @@ import {
 } from '../integrations/telegram.js';
 import { createTelegramAi, telegramAiPrompt } from '../integrations/telegram-ai.js';
 import { telegramOwnerSetup } from '../integrations/telegram-setup.js';
+import { createFrenRelayHost, type FrenRelayHostOptions } from '../integrations/telegram-fren-relay.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
 import { isMegaCruiseIssueTopic, MEGA_CRUISE_REPO, parseMegaCruiseIssueTopics, verifyMegaCruiseIssueAdmin } from '../domain/telegram-mega-issue.js';
@@ -78,9 +79,16 @@ async function callTelegramApi(
   }
 }
 
-export function registerTelegramRoutes(app: FastifyInstance, context: AppContext): void {
+export function registerTelegramRoutes(app: FastifyInstance, context: AppContext, frenRelay?:FrenRelayHostOptions): void {
   const statusCard=()=>publicServerStatus(context.now(),readLocalRelayHealth(context));
   const botHandle=(context.config.TELEGRAM_BOT_USERNAME||'TinyFrensBot').replace(/^@/,'').toLowerCase();
+  const frenHost=frenRelay?createFrenRelayHost(frenRelay,{
+    api:context.telegramApi,token:context.config.TELEGRAM_BOT_TOKEN??'',
+    secret:context.config.TELEGRAM_WEBHOOK_SECRET??'',
+    handle:context.config.TELEGRAM_BOT_USERNAME||'TinyFrensBot',
+    ownerId:context.config.TELEGRAM_DEPLOY_OWNER_ID,now:()=>context.now(),
+    warn:()=>app.log.warn('Fren relay handling did not complete'),
+  }):undefined;
   const scrapCardPublications = new Map<string, Promise<boolean>>();
   const miniapp = context.config.TELEGRAM_MINIAPP_URL.split('#', 1)[0];
   const deepLink = context.config.TELEGRAM_MINIAPP_DEEP_LINK || 'https://t.me/TinyFrensBot?startapp=party';
@@ -207,6 +215,13 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         return reply.status(200).send({ ok: true });
       }
 
+      let moderationChecked=false;
+      if (secret && frenHost?.admits(update)) {
+        moderationChecked=true;
+        if (await context.telegramModeration.handleUpdate(update) || await frenHost.offer(update)) {
+          return reply.status(200).send({ ok: true });
+        }
+      }
       const setup = telegramOwnerSetup(update, {
         auth: Boolean(secret),
         botHandle,
@@ -227,7 +242,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         return reply.status(200).send({ ok: true });
       }
 
-      if (await context.telegramModeration.handleUpdate(update)) {
+      if (!moderationChecked && await context.telegramModeration.handleUpdate(update)) {
         return reply.status(200).send({ ok: true });
       }
 
