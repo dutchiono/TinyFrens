@@ -2,14 +2,33 @@ name: Publish website to server
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'server-ts/**'
-      - 'server/TELEGRAM-*.md'
-      - '.github/workflows/deploy-backend.yml'
-      - '.github/workflows/safe-automerge.yml'
-      - '.github/workflows/telegram-github-status.yml'
-      - 'scripts/test-owner-automerge.py'
-      - '.github/workflows/publish-server.yml'
+    paths:
+      - 'index.html'
+      - 'site/**'
+      - 'web/**'
+      - 'play/**'
+      - 'game/**'
+      - 'updates/**'
+      - 'tokenomics/**'
+      - 'privacy/**'
+      - 'terms/**'
+      - 'discord/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'GITHUB_SETUP.md'
+      - 'GAMEPLAY.md'
+      - 'ONCHAIN-ECONOMY.md'
+      - 'server/README.md'
+      - 'server/WEB_HOSTING.md'
+      - 'ios/README.md'
+      - 'desktop/README.md'
+      - 'TELEGRAM-DISCORD.md'
+      - 'skills/tinyfrens-connect/SKILL.md'
+      - 'skills/tinyfrens-nft-skill.md'
+      - 'scripts/build-site.mjs'
+      - 'scripts/build-docs.mjs'
+      - 'scripts/vendor/marked.mjs'
+      - 'scripts/package-robots-launch.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +37,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.TF_WEB_AUTOPUBLISH_APPROVED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -26,10 +47,43 @@ jobs:
       url: https://tinyfrens.lol
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Refuse unreviewed push scope before building
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch, os, pathlib, re, subprocess
+          env = os.environ
+          eligible = env["EVENT"] == "workflow_dispatch"
+          if env["EVENT"] == "push":
+              before, after = env.get("BEFORE", ""), env.get("AFTER", "")
+              sha = re.compile(r"[0-9a-f]{40}")
+              if sha.fullmatch(before) and sha.fullmatch(after) and before != "0" * 40:
+                  raw = subprocess.run(
+                      ["git", "diff", "--name-only", "--no-renames", "-z", before, after, "--"],
+                      capture_output=True, check=False,
+                  )
+                  workflow = pathlib.Path(".github/workflows/publish-server.yml").read_text()
+                  scope = re.search(r"(?m)^    paths:\n((?:      - '[A-Za-z0-9_./*-]+'\n)+)", workflow)
+                  allowed = re.findall(r"(?m)^      - '([^']+)'$", scope[1]) if scope else []
+                  changed = raw.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+                  eligible = raw.returncode == 0 and any(
+                      fnmatch.fnmatchcase(path, pat) for path in changed if path for pat in allowed
+                  )
+          with open(env["GITHUB_OUTPUT"], "a", encoding="ascii") as f:
+              f.write("eligible=" + str(eligible).lower() + "\n")
+          PY
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.4'
       - name: Check whether main needs publishing
+        if: steps.scope.outputs.eligible == 'true'
         id: needed
         run: node scripts/check-web-publish.mjs
       - name: Build public artifact
