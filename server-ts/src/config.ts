@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseMegaCruiseIssueTopics } from './domain/telegram-mega-issue.js';
 
 export type ConfigClassification =
   | 'secret'
@@ -111,6 +112,8 @@ export const CONFIG_INVENTORY: ConfigKeyMeta[] = [
   { key: 'TELEGRAM_WEBHOOK_SECRET', classification: 'secret', description: 'Secret token validating inbound Telegram webhooks' },
   { key: 'TELEGRAM_ISSUE_CONTEXT_TOPICS', classification: 'public', description: 'Explicit chat:thread pairs for in-memory Telegram issue analysis' },
   { key: 'TELEGRAM_ISSUE_OPERATOR_ID', classification: 'optional', description: 'Exact Telegram user ID that manages topic lookback and can file issues; does not grant other admin access' },
+  { key: 'TELEGRAM_MEGA_CRUISE_ISSUE_TOPICS', classification: 'optional', description: 'Exact chat:topic scopes that route issue drafts to Mega Cruise' },
+  { key: 'TELEGRAM_MEGA_CRUISE_ISSUES_TOKEN', classification: 'secret', description: 'Fine-grained GitHub token for Mega Cruise Issues only' },
   { key: 'TELEGRAM_ISSUE_REPORTER_IDS', classification: 'public', description: 'Exact Telegram IDs allowed to draft and confirm GitHub issues, in addition to the owner' },
   { key: 'TELEGRAM_ISSUE_HISTORY', classification: 'public', description: 'Max buffered chat messages for issue drafting' },
   { key: 'TELEGRAM_MODERATION', classification: 'public', description: 'Enable Telegram gatekeeper/moderation' },
@@ -261,6 +264,11 @@ export const ConfigSchema = z.object({
     value => value === '' ? undefined : value,
     z.string().regex(/^[1-9]\d{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)), 'Use an exact numeric Telegram ID').optional()
   ),
+  TELEGRAM_MEGA_CRUISE_ISSUE_TOPICS: z.string().default('').refine(value=>{
+    try{parseMegaCruiseIssueTopics(value);return true;}catch{return false;}
+  },'Use up to 32 exact distinct numeric Mega Cruise group:topic pairs'),
+  TELEGRAM_MEGA_CRUISE_ISSUES_TOKEN: z.preprocess(value=>value===''?undefined:value,
+    z.string().regex(/^github_pat_[A-Za-z0-9_]{20,}$/).optional()),
   TELEGRAM_ISSUE_REPORTER_IDS: z.string().default('').refine(value=>!value.trim()||value.split(',').length<=24&&value.split(',').every(item=>/^[1-9]\d{0,15}$/.test(item.trim())), 'Use up to 24 exact Telegram user IDs'),
   TELEGRAM_ISSUE_HISTORY: z.coerce.number().int().default(25),
   TELEGRAM_MODERATION: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),

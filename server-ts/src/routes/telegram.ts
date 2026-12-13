@@ -24,6 +24,7 @@ import {
 import { createTelegramAi, telegramAiPrompt } from '../integrations/telegram-ai.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
+import { isMegaCruiseIssueTopic, MEGA_CRUISE_REPO, parseMegaCruiseIssueTopics, verifyMegaCruiseIssueAdmin } from '../domain/telegram-mega-issue.js';
 import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
 import { requestSync, startCommunityLink } from '../domain/device-sync.js';
 import { readLocalRelayHealth } from './health.js';
@@ -90,13 +91,24 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
     now: () => context.now() * 1000,
   });
 
+  const megaTopics=parseMegaCruiseIssueTopics(context.config.TELEGRAM_MEGA_CRUISE_ISSUE_TOPICS);
+  const isMega=(where:{chatId:number;threadId:number})=>isMegaCruiseIssueTopic(megaTopics,where);
   const issueWorkflow=createTelegramIssueWorkflow({
     now:context.now,
     ownerId:context.config.TELEGRAM_ISSUE_OPERATOR_ID??context.config.TELEGRAM_DEPLOY_OWNER_ID,
     reporterIds:context.config.TELEGRAM_ISSUE_REPORTER_IDS.split(',').map(value=>value.trim()).filter(Boolean),
     handle:context.config.TELEGRAM_BOT_USERNAME,
-    repo:()=>context.config.GITHUB_REPO,
-    canPublish:()=>Boolean(context.config.GITHUB_TOKEN||(context.config.GITHUB_APP_ID&&context.config.GITHUB_APP_PRIVATE_KEY_PATH&&context.config.GITHUB_APP_INSTALLATION_ID)),
+    repo:()=>context.config.GITHUB_REPO.toLowerCase()===MEGA_CRUISE_REPO?undefined:context.config.GITHUB_REPO,
+    routedIssue:where=>isMega(where)?{alias:'mega-cruise',repo:MEGA_CRUISE_REPO}:undefined,
+    async checkRoutedReporter(where,userId){
+      try{context.rateLimiter.limit(`tg-mega-issue-auth:${where.chatId}:${userId}`,15,60,context.now());}
+      catch{return false;}
+      return verifyMegaCruiseIssueAdmin({
+        api:context.telegramApi,token:context.config.TELEGRAM_BOT_TOKEN??'',topics:megaTopics,where,userId,
+      });
+    },
+    canPublish:where=>isMega(where)?Boolean(context.config.TELEGRAM_MEGA_CRUISE_ISSUES_TOKEN):
+      Boolean(context.config.GITHUB_TOKEN||(context.config.GITHUB_APP_ID&&context.config.GITHUB_APP_PRIVATE_KEY_PATH&&context.config.GITHUB_APP_INSTALLATION_ID)),
     topicSetting:where=>context.repos.telegram.getIssueContextTopic(String(where.chatId),where.threadId),
     saveTopicSetting:(where,enabled,changedAt)=>context.repos.telegram.setIssueContextTopic(String(where.chatId),where.threadId,enabled,changedAt),
     useContext:where=>context.config.TELEGRAM_ISSUE_CONTEXT_TOPICS
@@ -104,11 +116,12 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
     rate:chatId=>context.rateLimiter.limit(`tg-issue:${chatId}`,5,3600,context.now()),
     async publish(draft,loc){
       const [owner,repo]=parseRepo(draft.repo);
-      const token=await context.githubAuth.token(owner,repo);
+      const mega=isMega(loc);
+      if(mega!==(draft.repo===MEGA_CRUISE_REPO))return;
+      const token=mega?context.config.TELEGRAM_MEGA_CRUISE_ISSUES_TOKEN:await context.githubAuth.token(owner,repo);
       if(!token)return;
       const noRedirect:typeof fetch=(url,init)=>fetch(url,{...init,redirect:'error'});
-      const available=await listLabels(owner,repo,token,noRedirect);
-      const labels=filterLabels(labelsFromEnv(context.config.GITHUB_ISSUE_LABELS),available);
+      const labels=mega?[]:filterLabels(labelsFromEnv(context.config.GITHUB_ISSUE_LABELS),await listLabels(owner,repo,token,noRedirect));
       const created=await createIssue(owner,repo,token,draft.title,draft.body,labels,noRedirect);
       const result=responseSummary(created.data,created.status,owner,repo);
       if(!result.ok||created.status!==201)return;

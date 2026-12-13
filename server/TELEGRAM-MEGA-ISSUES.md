@@ -1,0 +1,9 @@
+# Mega Cruise issues in TinyFrensBot
+
+This optional route uses the same bot and authenticated webhook. Set TELEGRAM_MEGA_CRUISE_ISSUE_TOPICS to exact, verified group and topic pairs (e.g. -1001234567890:42) only after agreeing with the group. It is empty by default. A mapped forum topic targets only straubmike/mega-cruise. Outside it /issue mega-cruise is refused; existing TinyFrens controls continue in their own scope. Lookback is a separate opt-in done by the existing issue operator; adding a route does not collect conversation history.
+
+Telegram's getChatMember is checked for the exact requester when drafting and again when acting on the same draft. Only a verified named group creator/administrator is allowed in mapped topics. Other admins cannot act on the requester's draft. An anonymous sender, uncertain API result, removed administrator or bot user has no privileges. Telegram only guarantees getChatMember for other users if the bot is a group administrator. Do not grant the bot additional moderator powers just to make issue filing work; if membership cannot be verified the route remains closed.
+
+For actual GitHub posting, the repository owner must authorize a fine-grained token scoped only to straubmike/mega-cruise with Issues read/write. Put it in TELEGRAM_MEGA_CRUISE_ISSUES_TOKEN through the server secret store; without it this route only shows previews, even if TinyFrens already has a working token. The reviewed payload goes through one issue POST, never a fallback credential or a retry. No repo, server, deploy, bot-settings, or moderation privileges are granted to group admins. Topic routing config is not editable through Telegram. Existing forum issue notification mapping is not duplicated to the group root.
+
+References: [Telegram getChatMember](https://core.telegram.org/bots/api#getchatmember), [GitHub Create an issue](https://docs.github.com/en/rest/issues/issues#create-an-issue).
