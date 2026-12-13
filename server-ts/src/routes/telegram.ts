@@ -10,9 +10,7 @@ import {
   directLinkRequest,
   adminServerTriage,
   canAccessAdminTools,
-  chatMessage,
   fetchGithubProgress,
-  generateTelegramReply,
   linkCode,
   publicServerStatus,
   renderGithubProgress,
@@ -22,8 +20,8 @@ import {
   telegramHelpTopicRequest,
   telegramUpdateBriefingRequest,
   TG_API,
-  TelegramChatEntry,
 } from '../integrations/telegram.js';
+import { createTelegramAi, telegramAiPrompt } from '../integrations/telegram-ai.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
 import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
@@ -82,32 +80,15 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
   const statusCard=()=>publicServerStatus(context.now(),readLocalRelayHealth(context));
   const botHandle=(context.config.TELEGRAM_BOT_USERNAME||'TinyFrensBot').replace(/^@/,'').toLowerCase();
   const scrapCardPublications = new Map<string, Promise<boolean>>();
-  const historyLimit = Math.max(1, Math.min(200, context.config.TELEGRAM_ISSUE_HISTORY));
   const miniapp = context.config.TELEGRAM_MINIAPP_URL.split('#', 1)[0];
   const deepLink = context.config.TELEGRAM_MINIAPP_DEEP_LINK || 'https://t.me/TinyFrensBot?startapp=party';
 
-  const history = (chatId: unknown): TelegramChatEntry[] =>
-    context.repos.telegram.listCommunityMessages('telegram', String(chatId), historyLimit)
-      .map(row => ({ name: row.display_name, text: row.content, date: row.created_at }));
-
-  const remember = (chatId: unknown, telegramMessage: Record<string, unknown>) => {
-    const entry = chatMessage({ message: telegramMessage });
-    if (!entry) return;
-    const sender = telegramMessage.from && typeof telegramMessage.from === 'object'
-      ? telegramMessage.from as Record<string, unknown>
-      : {};
-    const messageId = String(telegramMessage.message_id || '');
-    if (!messageId) return;
-    context.repos.telegram.rememberCommunityMessage({
-      platform: 'telegram',
-      room_id: String(chatId),
-      message_id: messageId,
-      user_id: String(sender.id || ''),
-      display_name: entry.name,
-      content: entry.text,
-      created_at: Number(telegramMessage.date) || Math.floor(context.now()),
-    }, historyLimit);
-  };
+  const answerAi = createTelegramAi({
+    geminiKey: context.config.GEMINI_API_KEY || context.config.GOOGLE_API_KEY,
+    geminiModel: context.config.GEMINI_MODEL,
+    openrouterKey: context.config.TELEGRAM_OPENROUTER_API_KEY,
+    now: () => context.now() * 1000,
+  });
 
   const issueWorkflow=createTelegramIssueWorkflow({
     now:context.now,
@@ -789,7 +770,6 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         }
 
         if ((kind === 'message' || kind === 'mention') && chatId !== null && chatId !== undefined) {
-          remember(chatId, telegramMessage);
           if(secret)issueWorkflow.remember(telegramMessage);
         }
 
@@ -813,7 +793,8 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           return reply.status(200).send({ok:true});
         }
 
-        if (kind === 'mention' && chatId !== null && chatId !== undefined) {
+        const aiPrompt = telegramAiPrompt(text, botHandle);
+        if ((kind === 'mention' || aiPrompt !== null) && chatId !== null && chatId !== undefined) {
           context.rateLimiter.limit(`tg-mention:${String(chatId)}`, 30, 3600, context.now());
           let answer: string;
           const briefing = telegramUpdateBriefingRequest(text, context.config.TELEGRAM_BOT_USERNAME);
@@ -838,20 +819,21 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
               Math.floor(context.now())
             );
           } else {
-            try {
-              answer = await generateTelegramReply(
-                history(chatId),
-                context.config.GEMINI_API_KEY || context.config.GOOGLE_API_KEY,
-                context.config.GEMINI_MODEL
-              );
-            } catch (error) {
-              console.error('TinyFrens Telegram AI chat failed', { reason: error instanceof Error ? error.message : 'unknown error' });
-              answer = 'AI chat is unavailable right now. /help, /game, /show, and /status still work.';
+            if (aiPrompt === null || sender.is_bot || telegramMessage.sender_chat || telegramMessage.forward_origin ||
+                telegramMessage.forward_from || telegramMessage.forward_from_chat || telegramMessage.is_automatic_forward) {
+              return reply.status(200).send({ ok: true });
             }
+            if (!secret) return reply.status(503).send({error:'Telegram webhook secret is required'});
+            answer = aiPrompt
+              ? (await answerAi(aiPrompt) ?? 'AI chat is unavailable right now. /help, /game, /show, and /status still work.')
+              : 'Use /ask followed by your question. Only that message is sent to an AI provider.';
           }
           await sendCommand({
             chat_id: chatId,
             text: answer,
+            ...(typeof telegramMessage.message_thread_id === 'number'
+              && Number.isSafeInteger(telegramMessage.message_thread_id)
+              && telegramMessage.message_thread_id > 0 ? { message_thread_id: telegramMessage.message_thread_id } : {}),
             ...(helpTopic ? { parse_mode: 'HTML' } : {}),
           });
           return reply.status(200).send({ ok: true });

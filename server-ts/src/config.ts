@@ -29,6 +29,7 @@ export const CONFIG_INVENTORY: ConfigKeyMeta[] = [
 
   // AI
   { key: 'GEMINI_API_KEY', classification: 'secret', description: 'Google Gemini API key for conversational AI' },
+  { key: 'TELEGRAM_OPENROUTER_API_KEY', classification: 'secret', description: 'OpenRouter key for Telegram free models' },
   { key: 'GOOGLE_API_KEY', classification: 'secret', description: 'Alternative alias for Gemini API key' },
   { key: 'GEMINI_MODEL', classification: 'public', description: 'Default Gemini model for Telegram and chat' },
 
@@ -171,6 +172,7 @@ export const ConfigSchema = z.object({
 
   // AI
   GEMINI_API_KEY: z.string().optional(),
+  TELEGRAM_OPENROUTER_API_KEY: z.string().optional(),
   GOOGLE_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
 

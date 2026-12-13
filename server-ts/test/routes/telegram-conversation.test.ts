@@ -23,6 +23,8 @@ describe('Telegram conversation and issue orchestration', () => {
   let api: FakeTelegramApi;
   let createdIssue: Record<string, unknown> | null;
   let issuePrompt = '';
+  const outboundAi: {url:string;body:string}[] = [];
+  let nextOpenrouterStatus = 200;
   let now=1000;
   const originalFetch = globalThis.fetch;
 
@@ -33,7 +35,13 @@ describe('Telegram conversation and issue orchestration', () => {
     createdIssue = null;
     globalThis.fetch = async (input, init) => {
       const url = String(input);
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        outboundAi.push({url,body:String(init?.body || '')});
+        if (nextOpenrouterStatus !== 200) return new Response('private provider failure', {status:nextOpenrouterStatus});
+        return Response.json({choices:[{message:{content:'OpenRouter reply'}}]});
+      }
       if (url.includes('generateContent')) {
+        outboundAi.push({url,body:String(init?.body || '')});
         const body = JSON.parse(String(init?.body || '{}'));
         const system = String(body.systemInstruction?.parts?.[0]?.text || '');
         if (system.includes('single GitHub issue')) {
@@ -68,6 +76,7 @@ describe('Telegram conversation and issue orchestration', () => {
       TELEGRAM_MINIAPP_DEEP_LINK: 'https://t.me/TinyFrensBot?startapp=party',
       GEMINI_API_KEY: 'ai-key',
       GEMINI_MODEL: 'gemini-test',
+      TELEGRAM_OPENROUTER_API_KEY: 'router-fixture-key',
       GITHUB_TOKEN: 'gh-token',
       GITHUB_REPO: 'dutchiono/TinyFrens',
       GITHUB_ISSUE_LABELS: 'telegram',
@@ -137,6 +146,49 @@ describe('Telegram conversation and issue orchestration', () => {
     assert.match(String(sent?.text), /\[REDACTED\]/);
     assert.doesNotMatch(String(sent?.text), /super-secret/);
     assert.equal(sent?.reply_to_message_id, 3);
+  });
+
+
+  test('explicit current-message AI excludes history, replies, forwards and wrong-bot commands', async () => {
+    const chat = { id: -55, type: 'supergroup', is_forum:true };
+    const post = (text:string, message_id:number, extra:Record<string,unknown>={}) =>
+      webhook({message:{text, message_id, chat, from:{id:5,first_name:'DO NOT FORWARD NAME'},message_thread_id:88,...extra}});
+    const prior = outboundAi.length;
+    await post('never transfer ambient old message', 202);
+    await post('never transfer reply text', 203, {reply_to_message:{from:{is_bot:true,username:'TinyFrensBot'},text:'reply context'}});
+    await post('/ask@OtherBot @TinyFrensBot skip', 204);
+    await post('@TinyFrensBot forward example', 205, {forward_origin:{type:'hidden_user'}});
+    assert.equal(outboundAi.length,prior);
+    const response = await post('/ask@TinyFrensBot hello token=provider-secret-12345', 206,
+      {reply_to_message:{from:{id:6},text:'do not transfer the quote'}});
+    assert.equal(response.statusCode,200);
+    assert.equal(outboundAi.length,prior+1);
+    const transfer = outboundAi.at(-1)!;
+    assert.equal(transfer.url, 'https://openrouter.ai/api/v1/chat/completions');
+    const data=JSON.parse(transfer.body);
+    assert.equal(data.model,'openrouter/free');
+    assert.deepEqual(data.provider,{data_collection:'deny'});
+    assert.match(data.messages.at(-1).content,/hello token: \[REDACTED\]/);
+    assert.doesNotMatch(transfer.body,/provider-secret|TinyFrensBot skip|transfer the quote|ambient old message|DO NOT FORWARD NAME/);
+    assert.equal(api.calls.at(-1)?.payload.message_thread_id,88);
+    assert.equal(api.calls.at(-1)?.payload.reply_to_message_id,206);
+  });
+
+  test('provider failure never replays its prompt and cooldown only affects subsequent messages', async () => {
+    const send = (text:string, message_id:number) => webhook({message:{chat:{id:-55,type:'supergroup'},
+      from:{id:5},text:'/ask '+text,message_id}});
+    const calls=outboundAi.length;
+    nextOpenrouterStatus=429;
+    await send('gemini first', 207);
+    await send('one trip only', 208);
+    assert.equal(outboundAi.length,calls+2);
+    assert.match(String(api.calls.at(-1)?.payload.text), /AI chat is unavailable/);
+    await send('next question', 209);
+    await send('skip cooling provider', 210);
+    assert.equal(outboundAi.length, calls+4);
+    assert.deepEqual(outboundAi.slice(calls).map(x=>x.url.startsWith('https://openrouter.ai')), [false,true,false,false]);
+    assert.doesNotMatch(outboundAi.at(-1)!.body,/one trip only/);
+    nextOpenrouterStatus=200;
   });
 
   test('previews exact selected text without Gemini and posts on a same-topic one-shot confirmation', async () => {
