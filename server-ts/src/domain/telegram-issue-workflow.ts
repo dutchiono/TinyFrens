@@ -39,14 +39,16 @@ export function createTelegramIssueWorkflow(options:{
   now:()=>number;
   ownerId:string|undefined;
   reporterIds?:readonly string[];
-  repo:()=>string|undefined;
+  repo:(where:Scope)=>string|undefined;
+  routedIssue?:(where:Scope)=>{alias:string;repo:string}|undefined;
+  checkRoutedReporter?:(where:Scope,userId:number)=>Promise<boolean>;
   handle?:string;
   rate?:(chatId:number)=>void;
   useContext?:(where:Scope)=>boolean;
   topicSetting?:(where:Scope)=>{enabled:boolean;changedAt:number}|undefined;
   saveTopicSetting?:(where:Scope,enabled:boolean,changedAt:number)=>void;
   publish:(preview:Preview,scope:Scope)=>Promise<number|undefined>;
-  canPublish?:()=>boolean;
+  canPublish?:(where:Scope)=>boolean;
 }){
   const ttl=600; // context.now() is in seconds
   const drafts=new Map<string,Draft>();
@@ -190,16 +192,25 @@ export function createTelegramIssueWorkflow(options:{
         else enablePreviews.delete(key);
         return;
       }
-      if(m.sender_chat||!isReporter(sender)){
-        await tell('Only the configured issue reporter can file from Telegram. Ask them to quote the relevant details.');
+      const routed=options.routedIssue?.(here);
+      const textTail=command[2]?.trim()??'';
+      const alias=/^(mega-cruise|tinyfrens)(?:\s+|$)/i.exec(textTail);
+      if(alias&&alias[1].toLowerCase()!==(routed?.alias??'tinyfrens')){
+        await tell('That project is not configured in this topic. Nothing has been posted.');
         return;
       }
-      const repo=options.repo();
+      if(m.sender_chat||!positive(sender.id)||sender.is_bot===true||
+          !(routed?await options.checkRoutedReporter?.(here,sender.id):isReporter(sender))){
+        await tell(routed?'Only a verified named group admin can draft Mega Cruise issues in this topic.':
+          'Only the configured issue reporter can file from Telegram. Ask them to quote the relevant details.');
+        return;
+      }
+      const repo=routed?.repo??options.repo(here);
       if(!repo||!repository.test(repo)||['.','..'].includes(repo.split('/')[1])){
         await tell('GitHub issue filing is not configured. Nothing was posted.');
         return;
       }
-      const rawReport=clean(command[2]);
+      const rawReport=clean(alias?textTail.slice(alias[0].length):textTail);
       const useRecent=/^(?:recent|last\s*(?:25)?|25|history)$/i.test(rawReport);
       const report=useRecent?'':rawReport;
       const replied=object(m.reply_to_message);
@@ -232,8 +243,9 @@ export function createTelegramIssueWorkflow(options:{
       const title=('Report: '+(derived?.observed||report||quote).replace(/\s+/g,' ')).slice(0,100);
       const body=derived?.body??('## What happened\n\n'+text);
       const provenance=derived?'I extracted possible evidence locally from this topic; check that it belongs together.':'Only your selected text or reply was used.';
-      if(options.canPublish?.()===false){
-        await tell('Preview only: GitHub posting is not connected. '+provenance+' Nothing was posted.\n\nTITLE: '+title+'\n\n'+body);
+      if(options.canPublish?.(here)===false){
+        const prefix=routed?'Preview only for '+repo+': ':'Preview only: ';
+        await tell(prefix+'GitHub posting is not connected. '+provenance+' Nothing was posted.\n\nTITLE: '+title+'\n\n'+body);
         return;
       }
       const id=randomUUID();
@@ -273,17 +285,23 @@ export function createTelegramIssueWorkflow(options:{
         return;
       }
       const draft=drafts.get(match[2]);
-      if(!here||!draft||!isReporter(sender)||draft.senderId!==sender.id||
+      if(!here||!draft||!positive(sender.id)||sender.is_bot===true||draft.senderId!==sender.id||
           draft.chatId!==here.chatId||draft.threadId!==here.threadId||draft.previewId!==m.message_id){
         await io.ack(query.id,'This draft isn’t yours or has expired.');
         return;
       }
-      drafts.delete(match[2]); // consume before any await; replay cannot post a second issue
+      const routed=options.routedIssue?.(here);
+      const authorized=routed?await options.checkRoutedReporter?.(here,sender.id):isReporter(sender);
+      if(!authorized||drafts.get(match[2])!==draft||draft.expires<=options.now()||draft.usesContext&&!contextState(here).enabled){
+        await io.ack(query.id,'This draft is no longer active or your issue permissions changed.');
+        return;
+      }
+      drafts.delete(match[2]); // atomically consume after any async authority check, before publishing
       if(match[1]==='drop'){
         await io.ack(query.id,'Draft discarded.');
         return;
       }
-      if(options.repo()!==draft.repo){
+      if((routed?.repo??options.repo(here))!==draft.repo||options.canPublish?.(here)===false){
         await io.ack(query.id,'The destination changed. Start a new draft.');
         return;
       }
