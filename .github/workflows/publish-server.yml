@@ -6,6 +6,8 @@ on:
       - 'server-ts/**'
       - 'server/TELEGRAM-*.md'
       - '.github/workflows/deploy-backend.yml'
+      - '.github/workflows/safe-automerge.yml'
+      - 'scripts/test-owner-automerge.py'
       - '.github/workflows/publish-server.yml'
   workflow_dispatch:
 permissions:
