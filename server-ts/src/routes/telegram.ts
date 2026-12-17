@@ -26,8 +26,9 @@ import { telegramOwnerSetup } from '../integrations/telegram-setup.js';
 import { createFrenRelayHost, type FrenRelayHostOptions } from '../integrations/telegram-fren-relay.js';
 import { AccountLinkRequiredError, readAccountProfile, telegramPet } from '../domain/account.js';
 import { createTelegramIssueWorkflow } from '../domain/telegram-issue-workflow.js';
+import { createTelegramMegaLatest } from '../domain/telegram-mega-latest.js';
 import { isMegaCruiseIssueTopic, MEGA_CRUISE_REPO, parseMegaCruiseIssueTopics, verifyMegaCruiseIssueAdmin } from '../domain/telegram-mega-issue.js';
-import { createIssue, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
+import { createIssue, dispatchWorkflow, filterLabels, labelsFromEnv, listLabels, parseRepo, responseSummary } from '../integrations/github.js';
 import { requestSync, startCommunityLink } from '../domain/device-sync.js';
 import { readLocalRelayHealth } from './health.js';
 import { sendTelegramCompanion } from '../domain/telegram-companion.js';
@@ -156,6 +157,17 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
     async ack(id:string,text:string){
       try{await context.telegramApi.call('answerCallbackQuery',{callback_query_id:id,text},token);}
       catch{/* The one-shot decision is still respected. */}
+    },
+  });
+
+  const megaLatest=createTelegramMegaLatest({
+    ownerId:context.config.TELEGRAM_DEPLOY_OWNER_ID,
+    now:context.now,
+    async dispatch(){
+      const githubToken=await context.githubAuth.token('dutchiono','mega-cruise');
+      if(!githubToken)throw new Error('Mega Cruise Actions access is not configured');
+      await dispatchWorkflow('dutchiono','mega-cruise','tinyfrens-latest.yml','main',
+        {confirmation:'mega-latest'},githubToken);
     },
   });
 
@@ -333,6 +345,13 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
         const cqChat = (cqMsg.chat && typeof cqMsg.chat === 'object') ? (cqMsg.chat as Record<string, unknown>) : chat;
         const cqChatId = cqChat?.id ?? chatId;
         const cqMsgId = cqMsg.message_id as number | undefined;
+
+        if(data.startsWith('mega:')){
+          await megaLatest.callback(cq,async(id,text,show_alert=false)=>{
+            await context.telegramApi.call('answerCallbackQuery',{callback_query_id:id,text,show_alert},token);
+          });
+          return reply.status(200).send({ok:true});
+        }
 
         if(data.startsWith('issue:')){
           if(!secret)return reply.status(503).send({error:'Telegram webhook secret is required'});
@@ -557,6 +576,18 @@ export function registerTelegramRoutes(app: FastifyInstance, context: AppContext
           if (messageId) payload.reply_to_message_id = messageId;
           await context.telegramApi.call('sendMessage', payload, token);
         };
+
+        if(await megaLatest.request(telegramMessage,async(scope,payload)=>{
+          const sent=await context.telegramApi.call('sendMessage',{
+            chat_id:scope.chatId,...(scope.threadId>0?{message_thread_id:scope.threadId}:{}),...payload,
+            link_preview_options:{is_disabled:true},
+          },token);
+          const result=sent.data?.result;
+          if(sent.status===200&&sent.data?.ok===true&&result&&typeof result==='object'){
+            const id=(result as Record<string,unknown>).message_id;
+            return typeof id==='number'?id:undefined;
+          }
+        }))return reply.status(200).send({ok:true});
 
         // Built-in commands must work even if the AI provider is unavailable.
         if (/^\/myid(?:@\w+)?\s*$/i.test(text) && chatId !== null && chatId !== undefined) {

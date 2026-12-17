@@ -189,6 +189,28 @@ export async function createIssue(
   return { data: await response.json(), status: response.status };
 }
 
+export async function dispatchWorkflow(
+  owner: string,
+  repo: string,
+  workflow: string,
+  ref: string,
+  inputs: Record<string, string>,
+  token: string,
+  fetcher: typeof fetch = fetch
+): Promise<void> {
+  const response = await fetcher(
+    `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+    {
+      method: 'POST',
+      headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref, inputs }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    }
+  );
+  if (response.status !== 204) throw new Error(`GitHub refused the workflow dispatch (HTTP ${response.status})`);
+}
+
 export function errorDetail(data: unknown, status: number): string {
   if (data && typeof data === 'object') {
     const message = (data as Record<string, unknown>).message;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   createIssue,
+  dispatchWorkflow,
   draftIssue,
   filterLabels,
   historyFromEnv,
@@ -62,5 +63,20 @@ describe('GitHub issue drafting parity', () => {
     assert.equal(requests.length, 3);
     assert.match(String(requests[0].init?.body), /\\\"Ada\\\"\] vault empty/);
     assert.match(String(requests[2].init?.body), /"labels":\["bug"\]/);
+  });
+
+  test('dispatches a workflow with the requested ref and inputs', async () => {
+    let request: { url: string; init?: RequestInit } | undefined;
+    const fetcher: typeof fetch = async (input, init) => {
+      request = { url: String(input), init };
+      return new Response(null, { status: 204 });
+    };
+    await dispatchWorkflow('dutchiono', 'mega-cruise', 'tinyfrens-latest.yml', 'main',
+      { confirmation: 'mega-latest' }, 'gh-token', fetcher);
+    assert.match(request?.url ?? '', /tinyfrens-latest\.yml\/dispatches$/);
+    assert.equal(request?.init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(request?.init?.body)), {
+      ref: 'main', inputs: { confirmation: 'mega-latest' },
+    });
   });
 });
